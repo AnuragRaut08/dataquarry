@@ -8,7 +8,7 @@ The project is in early development. It includes a Go CLI, a functional Parquet 
 
 ## Release Plan
 
-DataQuarry is targeting **v1.0.0 on 7 November 2026**.
+DataQuarry is targeting soon.
 
 Contributors can help us reach this milestone by focusing on reliability, accurate diagnostics, testing, and documentation.
 
