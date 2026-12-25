@@ -276,6 +276,20 @@ These measurements later feed the diagnostic engine.
 
 Each column inside a row group is represented by a column chunk.
 
+DataQuarry matches chunks to schema leaves using the complete sequence of
+field names, including list and map components. For example, a list of
+structs can have a leaf named `events.list.element.id`.
+
+Normally, the output joins path components with dots. When two paths would
+produce the same name, DataQuarry escapes literal dots and backslashes in
+all field names in that schema. A flat field named `user.id` then appears as
+`user\.id`, while the nested field remains `user.id`. Files without a name
+collision keep their existing output.
+
+Inspection retains the footer null counts for repeated leaves, including
+list elements and map entries. Diagnostics skip row-based null ratios for
+these leaves because one row can contain several entries.
+
 A column chunk contains metadata describing the encoded and compressed representation of that column.
 
 Important metadata includes:

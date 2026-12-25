@@ -25,11 +25,6 @@ type Metadata struct {
 	Columns           []summary.ColumnSummary
 }
 
-type columnTypeInfo struct {
-	PhysicalType string
-	LogicalType  string
-}
-
 // compressionCodecName returns a stable display name for known codecs and
 // preserves unknown codec values without relying on generated String methods.
 func compressionCodecName(codec format.CompressionCodec) string {
@@ -55,26 +50,28 @@ func compressionCodecName(codec format.CompressionCodec) string {
 	}
 }
 
-// collectColumnTypes walks the Parquet schema and records types for leaf columns.
-func collectColumnTypes(node parquetgo.Node, path []string, result map[string]columnTypeInfo) {
-	if node.Leaf() {
-		typ := node.Type()
-		info := columnTypeInfo{
-			PhysicalType: typ.Kind().String(),
+// Display ordinary paths as before. If two paths flatten to the same name,
+// escape literal dots and backslashes throughout this schema to keep names unique.
+func columnNames(paths [][]string) []string {
+	names := make([]string, len(paths))
+	seen := make(map[string]bool, len(paths))
+	for i, path := range paths {
+		name := strings.Join(path, ".")
+		if seen[name] {
+			escape := strings.NewReplacer("\\", "\\\\", ".", "\\.")
+			for j, parts := range paths {
+				escaped := make([]string, len(parts))
+				for k, part := range parts {
+					escaped[k] = escape.Replace(part)
+				}
+				names[j] = strings.Join(escaped, ".")
+			}
+			break
 		}
-
-		if logical := typ.LogicalType(); logical != nil && logical.Value != nil {
-			info.LogicalType = logical.Value.String()
-		}
-
-		result[strings.Join(path, ".")] = info
-		return
+		seen[name] = true
+		names[i] = name
 	}
-
-	for _, field := range node.Fields() {
-		childPath := append(append([]string(nil), path...), field.Name())
-		collectColumnTypes(field, childPath, result)
-	}
+	return names
 }
 
 // ReadMetadata reads structural metadata from a Parquet file footer.
@@ -111,26 +108,23 @@ func ReadMetadata(path string) (*Metadata, error) {
 	footer := pf.Metadata()
 	parquetSchema := pf.Schema()
 	schemaColumns := parquetSchema.Columns()
-	schema := make([]string, 0, len(schemaColumns))
-	columnSummaries := make([]summary.ColumnSummary, 0, len(schemaColumns))
-	columnIndexes := make(map[string]int, len(schemaColumns))
+	schema := columnNames(schemaColumns)
+	columnSummaries := make([]summary.ColumnSummary, len(schemaColumns))
 	rowGroupsWithColumn := make([]int, len(schemaColumns))
 	rowGroupsWithNullStats := make([]int, len(schemaColumns))
 
-	columnTypes := make(map[string]columnTypeInfo, len(schemaColumns))
-	collectColumnTypes(parquetSchema, nil, columnTypes)
-
-	for _, pathParts := range schemaColumns {
-		name := strings.Join(pathParts, ".")
-		columnIndexes[name] = len(columnSummaries)
-		schema = append(schema, name)
-
-		typeInfo := columnTypes[name]
-		columnSummaries = append(columnSummaries, summary.ColumnSummary{
-			Name:        name,
-			Type:        typeInfo.PhysicalType,
-			LogicalType: typeInfo.LogicalType,
-		})
+	for i, parts := range schemaColumns {
+		leaf, ok := parquetSchema.Lookup(parts...)
+		if !ok || leaf.ColumnIndex != i {
+			return nil, fmt.Errorf("invalid parquet schema path %q", parts)
+		}
+		typ := leaf.Node.Type()
+		columnSummaries[i].Name = schema[i]
+		columnSummaries[i].Repeated = leaf.MaxRepetitionLevel > 0
+		columnSummaries[i].Type = typ.Kind().String()
+		if logical := typ.LogicalType(); logical != nil && logical.Value != nil {
+			columnSummaries[i].LogicalType = logical.Value.String()
+		}
 	}
 
 	codecSet := make(map[string]struct{})
@@ -139,7 +133,11 @@ func ReadMetadata(path string) (*Metadata, error) {
 	for _, rowGroup := range footer.RowGroups {
 		for _, column := range rowGroup.Columns {
 			columnMetadata := column.MetaData
-			name := strings.Join(columnMetadata.PathInSchema, ".")
+			leaf, ok := parquetSchema.Lookup(columnMetadata.PathInSchema...)
+			if !ok {
+				return nil, fmt.Errorf("unknown parquet column path %q", columnMetadata.PathInSchema)
+			}
+			index := leaf.ColumnIndex
 			codec := compressionCodecName(columnMetadata.Codec)
 
 			compressedSize += columnMetadata.TotalCompressedSize
@@ -149,18 +147,16 @@ func ReadMetadata(path string) (*Metadata, error) {
 				codecSet[codec] = struct{}{}
 			}
 
-			if index, ok := columnIndexes[name]; ok {
-				columnSummaries[index].CompressedSize += columnMetadata.TotalCompressedSize
-				columnSummaries[index].UncompressedSize += columnMetadata.TotalUncompressedSize
-				columnSummaries[index].Type = columnMetadata.Type.String()
-				columnSummaries[index].CompressionCodec = codec
+			columnSummaries[index].CompressedSize += columnMetadata.TotalCompressedSize
+			columnSummaries[index].UncompressedSize += columnMetadata.TotalUncompressedSize
+			columnSummaries[index].Type = columnMetadata.Type.String()
+			columnSummaries[index].CompressionCodec = codec
 
-				rowGroupsWithColumn[index]++
+			rowGroupsWithColumn[index]++
 
-				if columnMetadata.Statistics.NullCount > 0 {
-					columnSummaries[index].NullCount += columnMetadata.Statistics.NullCount
-					rowGroupsWithNullStats[index]++
-				}
+			if columnMetadata.Statistics.NullCount > 0 {
+				columnSummaries[index].NullCount += columnMetadata.Statistics.NullCount
+				rowGroupsWithNullStats[index]++
 			}
 		}
 	}
