@@ -23,7 +23,8 @@ func HighNullRatioFindings(
 	var findings []Finding
 
 	for _, column := range columns {
-		if !column.NullCountKnown {
+		// Repeated leaves count null entries, not rows with a null value.
+		if column.Repeated || !column.NullCountKnown {
 			continue
 		}
 		if column.NullCount < 0 || column.NullCount > numRows {

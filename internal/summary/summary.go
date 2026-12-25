@@ -9,6 +9,7 @@ type ColumnSummary struct {
 	UncompressedSize int64
 	NullCount        int64
 	NullCountKnown   bool
+	Repeated         bool // Leaf values can occur multiple times per dataset row.
 	CompressionCodec string
 }
 
