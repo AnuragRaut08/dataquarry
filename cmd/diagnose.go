@@ -47,6 +47,11 @@ func runDiagnose(cmd *cobra.Command, args []string) error {
 		diagnose.SmallRowGroupFindings(dataset)...,
 	)
 
+	findings = append(
+		findings,
+		diagnose.SmallRowGroupRowFindings(metadata.RowGroupRowCounts)...,
+	)
+
 	out := cmd.OutOrStdout()
 	if len(findings) == 0 {
 		_, err := fmt.Fprintln(out, "No diagnostic findings.")
