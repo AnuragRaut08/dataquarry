@@ -13,6 +13,7 @@ func TestInconsistentColumnCompressionFindings(t *testing.T) {
 		columns        []summary.ColumnSummary
 		wantFindings   int
 		wantColumnName string
+		wantCodecs     []string
 	}{
 		{
 			name: "consistent compression",
@@ -34,6 +35,7 @@ func TestInconsistentColumnCompressionFindings(t *testing.T) {
 			},
 			wantFindings:   1,
 			wantColumnName: "salary",
+			wantCodecs:     []string{"SNAPPY", "ZSTD"},
 		},
 		{
 			name: "missing codec metadata",
@@ -59,6 +61,7 @@ func TestInconsistentColumnCompressionFindings(t *testing.T) {
 			},
 			wantFindings:   1,
 			wantColumnName: "salary",
+			wantCodecs:     []string{"SNAPPY", "GZIP"},
 		},
 	}
 
@@ -71,31 +74,26 @@ func TestInconsistentColumnCompressionFindings(t *testing.T) {
 			findings := InconsistentColumnCompressionFindings(dataset)
 
 			if len(findings) != tt.wantFindings {
-				t.Fatalf(
-					"got %d findings, want %d",
-					len(findings),
-					tt.wantFindings,
-				)
+				t.Fatalf("got %d findings, want %d",
+					len(findings), tt.wantFindings)
 			}
 
-			if tt.wantFindings > 0 {
-				if tt.name == "inconsistent compression" {
-					if !strings.Contains(findings[0].Evidence, "SNAPPY") ||
-						!strings.Contains(findings[0].Evidence, "ZSTD") {
-						t.Errorf(
-							"evidence %q should contain both SNAPPY and ZSTD",
-							findings[0].Evidence,
-						)
-					}
-				}
+			if tt.wantFindings == 0 {
+				return
+			}
 
-				if tt.wantColumnName != "" &&
-					!strings.Contains(findings[0].Evidence, tt.wantColumnName) {
-					t.Errorf(
-						"evidence %q does not contain column name %q",
-						findings[0].Evidence,
-						tt.wantColumnName,
-					)
+			evidence := findings[0].Evidence
+
+			if tt.wantColumnName != "" &&
+				!strings.Contains(evidence, tt.wantColumnName) {
+				t.Errorf("evidence %q does not contain column name %q",
+					evidence, tt.wantColumnName)
+			}
+
+			for _, codec := range tt.wantCodecs {
+				if !strings.Contains(evidence, codec) {
+					t.Errorf("evidence %q does not contain expected codec %q",
+						evidence, codec)
 				}
 			}
 		})

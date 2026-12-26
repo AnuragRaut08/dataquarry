@@ -74,6 +74,70 @@ func columnNames(paths [][]string) []string {
 	return names
 }
 
+// collectColumnChunkMetadata aggregates metadata from the column chunks
+// present in each row group. Missing chunks are left uncounted.
+type columnChunkResult struct {
+	compressedSize         int64
+	uncompressedSize       int64
+	codecs                 map[string]struct{}
+	columnCodecSets        []map[string]struct{}
+	rowGroupsWithColumn    []int
+	rowGroupsWithNullStats []int
+}
+
+func collectColumnChunkMetadata(
+	rowGroups []format.RowGroup,
+	columnIndexes map[string]int,
+	columnSummaries []summary.ColumnSummary,
+) columnChunkResult {
+	result := columnChunkResult{
+		codecs:                 make(map[string]struct{}),
+		columnCodecSets:        make([]map[string]struct{}, len(columnSummaries)),
+		rowGroupsWithColumn:    make([]int, len(columnSummaries)),
+		rowGroupsWithNullStats: make([]int, len(columnSummaries)),
+	}
+
+	for _, rowGroup := range rowGroups {
+		for _, column := range rowGroup.Columns {
+			columnMetadata := column.MetaData
+			name := strings.Join(columnMetadata.PathInSchema, ".")
+			codec := columnMetadata.Codec.String()
+
+			result.compressedSize += columnMetadata.TotalCompressedSize
+			result.uncompressedSize += columnMetadata.TotalUncompressedSize
+
+			if codec != "" {
+				result.codecs[codec] = struct{}{}
+			}
+
+			index, ok := columnIndexes[name]
+			if !ok {
+				continue
+			}
+
+			if codec != "" {
+				if result.columnCodecSets[index] == nil {
+					result.columnCodecSets[index] = make(map[string]struct{})
+				}
+				result.columnCodecSets[index][codec] = struct{}{}
+			}
+
+			columnSummaries[index].CompressedSize += columnMetadata.TotalCompressedSize
+			columnSummaries[index].UncompressedSize += columnMetadata.TotalUncompressedSize
+			columnSummaries[index].Type = columnMetadata.Type.String()
+			columnSummaries[index].CompressionCodec = codec
+			result.rowGroupsWithColumn[index]++
+
+			if columnMetadata.Statistics.NullCount > 0 {
+				columnSummaries[index].NullCount += columnMetadata.Statistics.NullCount
+				result.rowGroupsWithNullStats[index]++
+			}
+		}
+	}
+
+	return result
+}
+
 // ReadMetadata reads structural metadata from a Parquet file footer.
 func ReadMetadata(path string) (*Metadata, error) {
 	file, err := os.Open(path)
@@ -100,7 +164,7 @@ func ReadMetadata(path string) (*Metadata, error) {
 		return nil, fmt.Errorf("invalid parquet file %q: file is too small", path)
 	}
 
-	pf, err := parquetgo.OpenFile(file, info.Size())
+	pf, err := parquetgo.OpenFile(file, info.Size(), parquetgo.SkipPageIndex(true))
 	if err != nil {
 		return nil, fmt.Errorf("read parquet metadata from %q: %w", path, err)
 	}
