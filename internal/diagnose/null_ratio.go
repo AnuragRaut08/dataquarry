@@ -1,5 +1,3 @@
-
-
 package diagnose
 
 import (
@@ -55,6 +53,7 @@ func HighNullRatioFindings(
 				numRows,
 				ratio*100,
 			),
+			"A high proportion of missing values can make this column less useful for analysis and may indicate incomplete data collection.",
 			"Check whether the column is necessary and investigate why values are missing.",
 		))
 	}

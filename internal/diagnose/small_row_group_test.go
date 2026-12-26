@@ -85,7 +85,10 @@ func TestSmallRowGroupFindings(t *testing.T) {
 			}
 
 			if finding.Title == "" || finding.Fix == "" {
-				t.Error("expected finding title and fix to be populated")
+				t.Error("expected finding title and recommendation to be populated")
+			}
+			if finding.Explanation == "" {
+				t.Error("expected finding explanation to be populated")
 			}
 		})
 	}
