@@ -17,6 +17,7 @@ type Metadata struct {
 	NumRows           int64
 	NumColumns        int
 	NumRowGroups      int
+	RowGroupRowCounts []int64
 	CompressedSize    int64
 	UncompressedSize  int64
 	CompressionRatio  float64
@@ -129,8 +130,10 @@ func ReadMetadata(path string) (*Metadata, error) {
 
 	codecSet := make(map[string]struct{})
 	var compressedSize, uncompressedSize int64
+	rowGroupRowCounts := make([]int64, 0, len(footer.RowGroups))
 
 	for _, rowGroup := range footer.RowGroups {
+		rowGroupRowCounts = append(rowGroupRowCounts, rowGroup.NumRows)
 		for _, column := range rowGroup.Columns {
 			columnMetadata := column.MetaData
 			leaf, ok := parquetSchema.Lookup(columnMetadata.PathInSchema...)
@@ -192,6 +195,7 @@ func ReadMetadata(path string) (*Metadata, error) {
 		NumRows:           datasetSummary.NumRows,
 		NumColumns:        len(schemaColumns),
 		NumRowGroups:      datasetSummary.NumRowGroups,
+		RowGroupRowCounts: rowGroupRowCounts,
 		CompressedSize:    compressedSize,
 		UncompressedSize:  uncompressedSize,
 		CompressionRatio:  ratio,

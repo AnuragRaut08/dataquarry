@@ -268,6 +268,10 @@ func TestReadMetadataEmptyParquetDataset(t *testing.T) {
 	if metadata.NumRows != 0 {
 		t.Errorf("NumRows = %d, want 0", metadata.NumRows)
 	}
+
+	if len(metadata.RowGroupRowCounts) != 0 {
+		t.Errorf("RowGroupRowCounts = %v, want empty", metadata.RowGroupRowCounts)
+	}
 	if metadata.CompressionRatio != 0 {
 		t.Errorf("CompressionRatio = %f, want 0", metadata.CompressionRatio)
 	}
@@ -314,6 +318,15 @@ func TestReadMetadataNullCountsAcrossRowGroups(t *testing.T) {
 	}
 	if metadata.NumRowGroups != 3 {
 		t.Fatalf("NumRowGroups = %d, want 3", metadata.NumRowGroups)
+	}
+
+	if len(metadata.RowGroupRowCounts) != 3 {
+		t.Fatalf("RowGroupRowCounts length = %d, want 3", len(metadata.RowGroupRowCounts))
+	}
+	for i, count := range metadata.RowGroupRowCounts {
+		if count != 1 {
+			t.Errorf("RowGroupRowCounts[%d] = %d, want 1", i, count)
+		}
 	}
 
 	columns := make(map[string]summary.ColumnSummary)
