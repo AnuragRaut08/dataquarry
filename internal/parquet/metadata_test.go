@@ -1,6 +1,7 @@
 package parquet
 
 import (
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +9,8 @@ import (
 
 	"github.com/AnuragRaut08/dataquarry/internal/summary"
 	parquetgo "github.com/parquet-go/parquet-go"
+	"github.com/parquet-go/parquet-go/encoding/thrift"
+	"github.com/parquet-go/parquet-go/format"
 )
 
 func TestReadMetadataMissingFile(t *testing.T) {
@@ -268,12 +271,22 @@ func TestReadMetadataEmptyParquetDataset(t *testing.T) {
 	if metadata.NumRows != 0 {
 		t.Errorf("NumRows = %d, want 0", metadata.NumRows)
 	}
+	if metadata.NumRowGroups != 0 {
+		t.Errorf("NumRowGroups = %d, want 0", metadata.NumRowGroups)
+	}
+	if len(metadata.CompressionCodecs) != 0 {
+		t.Errorf("CompressionCodecs = %v, want empty", metadata.CompressionCodecs)
+	}
 	if metadata.CompressionRatio != 0 {
 		t.Errorf("CompressionRatio = %f, want 0", metadata.CompressionRatio)
 	}
 	for _, column := range metadata.Columns {
 		if column.NullCountKnown {
 			t.Errorf("column %q in an empty dataset should not claim a known null count", column.Name)
+		}
+		if len(column.CompressionCodecs) != 0 {
+			t.Errorf("column %q CompressionCodecs = %v, want empty",
+				column.Name, column.CompressionCodecs)
 		}
 	}
 }
@@ -316,6 +329,19 @@ func TestReadMetadataNullCountsAcrossRowGroups(t *testing.T) {
 		t.Fatalf("NumRowGroups = %d, want 3", metadata.NumRowGroups)
 	}
 
+	wantCodecs := []string{"UNCOMPRESSED"}
+
+	if len(metadata.CompressionCodecs) != len(wantCodecs) {
+		t.Fatalf("dataset CompressionCodecs = %v, want %v",
+			metadata.CompressionCodecs, wantCodecs)
+	}
+	for i, codec := range wantCodecs {
+		if metadata.CompressionCodecs[i] != codec {
+			t.Errorf("dataset CompressionCodecs[%d] = %q, want %q",
+				i, metadata.CompressionCodecs[i], codec)
+		}
+	}
+
 	columns := make(map[string]summary.ColumnSummary)
 	for _, column := range metadata.Columns {
 		columns[column.Name] = column
@@ -328,6 +354,12 @@ func TestReadMetadataNullCountsAcrossRowGroups(t *testing.T) {
 	if emailColumn.NullCount != 2 {
 		t.Errorf("email NullCount = %d, want 2", emailColumn.NullCount)
 	}
+
+	if len(emailColumn.CompressionCodecs) != 1 ||
+		emailColumn.CompressionCodecs[0] != "UNCOMPRESSED" {
+		t.Errorf("email CompressionCodecs = %v, want [UNCOMPRESSED]",
+			emailColumn.CompressionCodecs)
+	}
 	if emailColumn.NullCountKnown {
 		t.Error("email null count should remain unknown when zero-null statistics presence cannot be verified")
 	}
@@ -338,6 +370,12 @@ func TestReadMetadataNullCountsAcrossRowGroups(t *testing.T) {
 	}
 	if idColumn.NullCountKnown {
 		t.Error("id null count should remain unknown when row groups report zero nulls")
+	}
+
+	if len(idColumn.CompressionCodecs) != 1 ||
+		idColumn.CompressionCodecs[0] != "UNCOMPRESSED" {
+		t.Errorf("id CompressionCodecs = %v, want [UNCOMPRESSED]",
+			idColumn.CompressionCodecs)
 	}
 }
 
@@ -453,5 +491,190 @@ func TestReadMetadataPhysicalAndLogicalTypes(t *testing.T) {
 
 	if got := columns["name"].LogicalType; got != "STRING" {
 		t.Errorf("name logical type = %q, want STRING", got)
+	}
+
+}
+
+// rewriteParquetFooter changes footer metadata while preserving the original
+// file data and page-index offsets. The resulting file is intended only for
+// ReadMetadata tests, not for reading Parquet rows.
+func rewriteParquetFooter(
+	t *testing.T,
+	data []byte,
+	mutate func(*format.FileMetaData),
+) []byte {
+	t.Helper()
+
+	if len(data) < 8 {
+		t.Fatal("Parquet data is too small to contain a footer")
+	}
+
+	footerSize := int(binary.LittleEndian.Uint32(data[len(data)-8 : len(data)-4]))
+	footerStart := len(data) - 8 - footerSize
+
+	if footerSize <= 0 || footerStart < 4 {
+		t.Fatalf("invalid Parquet footer size: %d", footerSize)
+	}
+
+	var metadata format.FileMetaData
+	footer := data[footerStart : len(data)-8]
+
+	if err := thrift.Unmarshal(new(thrift.CompactProtocol), footer, &metadata); err != nil {
+		t.Fatalf("unmarshal Parquet footer: %v", err)
+	}
+
+	mutate(&metadata)
+
+	newFooter, err := thrift.Marshal(new(thrift.CompactProtocol), &metadata)
+	if err != nil {
+		t.Fatalf("marshal Parquet footer: %v", err)
+	}
+
+	result := append([]byte(nil), data[:footerStart]...)
+	result = append(result, newFooter...)
+
+	var trailer [8]byte
+	binary.LittleEndian.PutUint32(trailer[:4], uint32(len(newFooter)))
+	copy(trailer[4:], "PAR1")
+
+	return append(result, trailer[:]...)
+}
+
+func TestReadMetadataColumnMissingFromRowGroup(t *testing.T) {
+	columnIndexes := map[string]int{
+		"id":     0,
+		"salary": 1,
+	}
+	columns := []summary.ColumnSummary{
+		{Name: "id"},
+		{Name: "salary"},
+	}
+
+	makeChunk := func(name string, compressed, uncompressed int64) format.ColumnChunk {
+		return format.ColumnChunk{
+			MetaData: format.ColumnMetaData{
+				PathInSchema:          []string{name},
+				Codec:                 format.Snappy,
+				Type:                  format.Int64,
+				TotalCompressedSize:   compressed,
+				TotalUncompressedSize: uncompressed,
+			},
+		}
+	}
+
+	rowGroups := []format.RowGroup{
+		{
+			Columns: []format.ColumnChunk{
+				makeChunk("id", 10, 20),
+				makeChunk("salary", 30, 60),
+			},
+		},
+		{
+			Columns: []format.ColumnChunk{
+				makeChunk("id", 15, 25),
+			},
+		},
+		{
+			Columns: []format.ColumnChunk{
+				makeChunk("id", 12, 22),
+				makeChunk("salary", 35, 70),
+			},
+		},
+	}
+
+	got := collectColumnChunkMetadata(rowGroups, columnIndexes, columns)
+
+	if got.rowGroupsWithColumn[1] != 2 {
+		t.Errorf("salary chunks counted = %d, want 2",
+			got.rowGroupsWithColumn[1])
+	}
+
+	if columns[1].CompressedSize != 65 {
+		t.Errorf("salary CompressedSize = %d, want 65",
+			columns[1].CompressedSize)
+	}
+
+	if columns[1].UncompressedSize != 130 {
+		t.Errorf("salary UncompressedSize = %d, want 130",
+			columns[1].UncompressedSize)
+	}
+
+	if len(got.columnCodecSets[1]) != 1 {
+		t.Fatalf("salary codec set = %v, want one codec",
+			got.columnCodecSets[1])
+	}
+
+	if _, ok := got.columnCodecSets[1]["SNAPPY"]; !ok {
+		t.Errorf("salary codec set = %v, want SNAPPY",
+			got.columnCodecSets[1])
+	}
+
+	if got.rowGroupsWithColumn[1] == 3 {
+		t.Error("salary should not be counted as present in all three row groups")
+	}
+}
+
+func TestReadMetadataDifferentCompressionAcrossRowGroups(t *testing.T) {
+	original, err := os.ReadFile(filepath.Join("testdata", "inspection.parquet"))
+	if err != nil {
+		t.Fatalf("read inspection fixture: %v", err)
+	}
+
+	mixed := rewriteParquetFooter(t, original, func(metadata *format.FileMetaData) {
+		if len(metadata.RowGroups) < 2 {
+			t.Fatalf("fixture has %d row groups, want at least 2", len(metadata.RowGroups))
+		}
+
+		found := false
+		for i := range metadata.RowGroups[1].Columns {
+			column := &metadata.RowGroups[1].Columns[i]
+			if strings.Join(column.MetaData.PathInSchema, ".") == "salary" {
+				column.MetaData.Codec = format.Zstd
+				found = true
+				break
+			}
+		}
+
+		if !found {
+			t.Fatal("salary column not found in second row group")
+		}
+	})
+
+	path := filepath.Join(t.TempDir(), "mixed-compression.parquet")
+	if err := os.WriteFile(path, mixed, 0o644); err != nil {
+		t.Fatalf("write mixed-codec fixture: %v", err)
+	}
+
+	got, err := ReadMetadata(path)
+	if err != nil {
+		t.Fatalf("ReadMetadata() error: %v", err)
+	}
+
+	if got.NumRowGroups != 3 {
+		t.Fatalf("NumRowGroups = %d, want 3", got.NumRowGroups)
+	}
+
+	var salary *summary.ColumnSummary
+	for i := range got.Columns {
+		if got.Columns[i].Name == "salary" {
+			salary = &got.Columns[i]
+			break
+		}
+	}
+
+	if salary == nil {
+		t.Fatal("salary column not found")
+	}
+
+	want := []string{"SNAPPY", "ZSTD"}
+	if len(salary.CompressionCodecs) != len(want) {
+		t.Fatalf("salary CompressionCodecs = %v, want %v", salary.CompressionCodecs, want)
+	}
+
+	for i, codec := range want {
+		if salary.CompressionCodecs[i] != codec {
+			t.Errorf("salary CompressionCodecs[%d] = %q, want %q",
+				i, salary.CompressionCodecs[i], codec)
+		}
 	}
 }
