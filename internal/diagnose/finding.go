@@ -39,16 +39,19 @@ type Finding struct {
 	Severity Severity
 	// Evidence contains the measured evidence that triggered the finding.
 	Evidence string
+	// Explanation describes why the finding matters.
+	Explanation string
 	// Fix contains a suggested remediation.
 	Fix string
 }
 
 // NewFinding creates a structured diagnostic finding.
-func NewFinding(title string, severity Severity, evidence string, fix string) Finding {
+func NewFinding(title string, severity Severity, evidence string, explanation string, fix string) Finding {
 	return Finding{
-		Title:    title,
-		Severity: severity,
-		Evidence: evidence,
-		Fix:      fix,
+		Title:       title,
+		Severity:    severity,
+		Evidence:    evidence,
+		Explanation: explanation,
+		Fix:         fix,
 	}
 }

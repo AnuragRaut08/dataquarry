@@ -7,6 +7,7 @@ func TestNewFinding(t *testing.T) {
 		"Row groups are much smaller than recommended",
 		SeverityHigh,
 		"Average row group size is 96.1 KiB across 40 row groups.",
+		"Small row groups can increase metadata overhead and reduce read efficiency for analytical workloads.",
 		"Rewrite the file using a larger target row group size.",
 	)
 
@@ -20,6 +21,10 @@ func TestNewFinding(t *testing.T) {
 
 	if f.Evidence == "" {
 		t.Fatal("evidence should not be empty")
+	}
+
+	if f.Explanation == "" {
+		t.Fatal("explanation should not be empty")
 	}
 
 	if f.Fix == "" {
