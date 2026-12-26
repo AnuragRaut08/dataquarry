@@ -277,6 +277,9 @@ func TestReadMetadataEmptyParquetDataset(t *testing.T) {
 	if len(metadata.CompressionCodecs) != 0 {
 		t.Errorf("CompressionCodecs = %v, want empty", metadata.CompressionCodecs)
 	}
+	if len(metadata.RowGroupRowCounts) != 0 {
+		t.Errorf("RowGroupRowCounts = %v, want empty", metadata.RowGroupRowCounts)
+	}
 	if metadata.CompressionRatio != 0 {
 		t.Errorf("CompressionRatio = %f, want 0", metadata.CompressionRatio)
 	}
@@ -330,7 +333,6 @@ func TestReadMetadataNullCountsAcrossRowGroups(t *testing.T) {
 	}
 
 	wantCodecs := []string{"UNCOMPRESSED"}
-
 	if len(metadata.CompressionCodecs) != len(wantCodecs) {
 		t.Fatalf("dataset CompressionCodecs = %v, want %v",
 			metadata.CompressionCodecs, wantCodecs)
@@ -339,6 +341,15 @@ func TestReadMetadataNullCountsAcrossRowGroups(t *testing.T) {
 		if metadata.CompressionCodecs[i] != codec {
 			t.Errorf("dataset CompressionCodecs[%d] = %q, want %q",
 				i, metadata.CompressionCodecs[i], codec)
+		}
+	}
+
+	if len(metadata.RowGroupRowCounts) != 3 {
+		t.Fatalf("RowGroupRowCounts length = %d, want 3", len(metadata.RowGroupRowCounts))
+	}
+	for i, count := range metadata.RowGroupRowCounts {
+		if count != 1 {
+			t.Errorf("RowGroupRowCounts[%d] = %d, want 1", i, count)
 		}
 	}
 
