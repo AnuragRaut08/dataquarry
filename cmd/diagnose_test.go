@@ -81,9 +81,13 @@ func TestRunDiagnoseReportsBothFindings(t *testing.T) {
 		"Severity: medium",
 		"Row groups are much smaller than recommended",
 		"Severity: high",
-		"Explanation: A high proportion of missing values can make this column less useful for analysis and may indicate incomplete data collection.",
-		"Explanation: Small row groups can increase metadata overhead and reduce read efficiency for analytical workloads.",
-		"Recommendation:",
+		"Finding 1: Column \"email\" has a high null ratio\n" +
+			"Severity: medium\n" +
+			"Evidence: Column \"email\" has 2 nulls out of 3 rows (66.7%).\n" +
+			"Explanation: A high proportion of missing values can make this column less useful for analysis and may indicate incomplete data collection.\n" +
+			"Recommendation: Check whether the column is necessary and investigate why values are missing.\n",
+		"Explanation: Small row groups can increase metadata overhead and reduce read efficiency for analytical workloads.\n" +
+			"Recommendation: Rewrite the file using a larger target row group size, for example approximately 128 MiB.\n",
 	} {
 		if !strings.Contains(output, expected) {
 			t.Errorf("output does not contain %q:\n%s", expected, output)

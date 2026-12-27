@@ -75,7 +75,7 @@ func runDiagnose(cmd *cobra.Command, args []string) error {
 func writeFinding(out io.Writer, index int, finding diagnose.Finding) error {
 	if _, err := fmt.Fprintf(
 		out,
-		"Finding %d: %s\\nSeverity: %s\\nEvidence: %s\\nExplanation: %s\\n",
+		"Finding %d: %s\nSeverity: %s\nEvidence: %s\nExplanation: %s\n",
 		index,
 		finding.Title,
 		finding.Severity,
@@ -86,7 +86,7 @@ func writeFinding(out io.Writer, index int, finding diagnose.Finding) error {
 	}
 
 	if finding.Fix != "" {
-		if _, err := fmt.Fprintf(out, "Recommendation: %s\\n", finding.Fix); err != nil {
+		if _, err := fmt.Fprintf(out, "Recommendation: %s\n", finding.Fix); err != nil {
 			return err
 		}
 	}
