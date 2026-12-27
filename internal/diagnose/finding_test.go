@@ -3,7 +3,7 @@ package diagnose
 import "testing"
 
 func TestNewFinding(t *testing.T) {
-	f := NewFinding(
+	f := NewFindingWithExplanation(
 		"Row groups are much smaller than recommended",
 		SeverityHigh,
 		"Average row group size is 96.1 KiB across 40 row groups.",
@@ -27,6 +27,31 @@ func TestNewFinding(t *testing.T) {
 		t.Fatal("explanation should not be empty")
 	}
 
+	if f.Fix == "" {
+		t.Fatal("fix should not be empty")
+	}
+}
+
+func TestNewFindingWithoutExplanation(t *testing.T) {
+	f := NewFinding(
+		"Inconsistent column compression",
+		SeverityMedium,
+		"Column \"department\" uses multiple compression codecs: GZIP, SNAPPY.",
+		"Configure the column to use a consistent compression codec.",
+	)
+
+	if f.Title != "Inconsistent column compression" {
+		t.Fatal("unexpected title")
+	}
+	if f.Severity != SeverityMedium {
+		t.Fatal("unexpected severity")
+	}
+	if f.Evidence == "" {
+		t.Fatal("evidence should not be empty")
+	}
+	if f.Explanation != "" {
+		t.Fatal("explanation should be empty")
+	}
 	if f.Fix == "" {
 		t.Fatal("fix should not be empty")
 	}

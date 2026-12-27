@@ -45,8 +45,19 @@ type Finding struct {
 	Fix string
 }
 
-// NewFinding creates a structured diagnostic finding.
-func NewFinding(title string, severity Severity, evidence string, explanation string, fix string) Finding {
+// NewFinding creates a structured diagnostic finding without an explanation.
+// It preserves compatibility with existing diagnostic rules.
+func NewFinding(title string, severity Severity, evidence string, fix string) Finding {
+	return Finding{
+		Title:    title,
+		Severity: severity,
+		Evidence: evidence,
+		Fix:      fix,
+	}
+}
+
+// NewFindingWithExplanation creates a structured diagnostic finding with an explanation.
+func NewFindingWithExplanation(title string, severity Severity, evidence string, explanation string, fix string) Finding {
 	return Finding{
 		Title:       title,
 		Severity:    severity,

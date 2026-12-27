@@ -43,7 +43,7 @@ func HighNullRatioFindings(
 			continue
 		}
 
-		findings = append(findings, NewFinding(
+		findings = append(findings, NewFindingWithExplanation(
 			fmt.Sprintf("Column %q has a high null ratio", column.Name),
 			severity,
 			fmt.Sprintf(

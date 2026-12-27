@@ -30,7 +30,7 @@ func SmallRowGroupFindings(dataset summary.Summary) []Finding {
 	}
 
 	return []Finding{
-		NewFinding(
+		NewFindingWithExplanation(
 			"Row groups are much smaller than recommended",
 			SeverityHigh,
 			fmt.Sprintf(
