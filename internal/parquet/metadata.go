@@ -23,6 +23,50 @@ type Metadata struct {
 	Schema            []string
 	CompressionCodecs []string
 	Columns           []summary.ColumnSummary
+	DetailedSchema    []SchemaField
+}
+
+// SchemaField represents one field in the Parquet schema hierarchy.
+type SchemaField struct {
+	Name         string
+	PhysicalType string
+	LogicalType  string
+	Repetition   string
+	Children     []SchemaField
+}
+
+// buildDetailedSchema preserves nested groups and extracts types from the
+// schema nodes rather than inferring them from row values.
+func buildDetailedSchema(fields []parquetgo.Field) []SchemaField {
+	result := make([]SchemaField, 0, len(fields))
+
+	for _, field := range fields {
+		entry := SchemaField{
+			Name:       field.Name(),
+			Repetition: "REQUIRED",
+		}
+
+		if field.Optional() {
+			entry.Repetition = "OPTIONAL"
+		} else if field.Repeated() {
+			entry.Repetition = "REPEATED"
+		}
+
+		if field.Leaf() {
+			typ := field.Type()
+			entry.PhysicalType = typ.Kind().String()
+
+			if logical := typ.LogicalType(); logical != nil && logical.Value != nil {
+				entry.LogicalType = logical.Value.String()
+			}
+		} else {
+			entry.Children = buildDetailedSchema(field.Fields())
+		}
+
+		result = append(result, entry)
+	}
+
+	return result
 }
 
 // compressionCodecName returns a stable display name for known codecs and
@@ -268,6 +312,8 @@ func ReadMetadata(path string) (*Metadata, error) {
 		ratio = float64(uncompressedSize) / float64(compressedSize)
 	}
 
+	detailedSchema := buildDetailedSchema(parquetSchema.Fields())
+
 	return &Metadata{
 		NumRows:           datasetSummary.NumRows,
 		NumColumns:        len(schemaColumns),
@@ -278,5 +324,6 @@ func ReadMetadata(path string) (*Metadata, error) {
 		Schema:            schema,
 		CompressionCodecs: codecs,
 		Columns:           columnSummaries,
+		DetailedSchema:    detailedSchema,
 	}, nil
 }

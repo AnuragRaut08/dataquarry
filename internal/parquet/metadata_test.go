@@ -172,6 +172,25 @@ func TestReadMetadataNullCountStatistics(t *testing.T) {
 		t.Fatalf("ReadMetadata failed: %v", err)
 	}
 
+	if len(metadata.DetailedSchema) != 2 {
+		t.Fatalf("DetailedSchema has %d fields, want 2: %+v", len(metadata.DetailedSchema), metadata.DetailedSchema)
+	}
+
+	if metadata.DetailedSchema[0].Name != "id" ||
+		metadata.DetailedSchema[0].Repetition != "REQUIRED" {
+		t.Errorf("id schema field = %+v, want REQUIRED", metadata.DetailedSchema[0])
+	}
+
+	if metadata.DetailedSchema[1].Name != "email" ||
+		metadata.DetailedSchema[1].Repetition != "OPTIONAL" {
+		t.Errorf("email schema field = %+v, want OPTIONAL", metadata.DetailedSchema[1])
+	}
+
+	if metadata.DetailedSchema[0].PhysicalType == "" ||
+		metadata.DetailedSchema[1].PhysicalType == "" {
+		t.Error("expected physical types for both primitive fields")
+	}
+
 	if len(metadata.Columns) != 2 {
 		t.Fatalf("got %d columns, want 2", len(metadata.Columns))
 	}
@@ -676,5 +695,108 @@ func TestReadMetadataDifferentCompressionAcrossRowGroups(t *testing.T) {
 			t.Errorf("salary CompressionCodecs[%d] = %q, want %q",
 				i, salary.CompressionCodecs[i], codec)
 		}
+	}
+}
+
+type nestedTestAddress struct {
+	City string `parquet:"city"`
+}
+
+type nestedTestRecord struct {
+	Billing  nestedTestAddress `parquet:"billing"`
+	Shipping nestedTestAddress `parquet:"shipping"`
+}
+
+func TestReadMetadataDetailedNestedSchema(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nested-schema.parquet")
+
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writer := parquetgo.NewGenericWriter[nestedTestRecord](file)
+	_, err = writer.Write([]nestedTestRecord{
+		{
+			Billing:  nestedTestAddress{City: "Pune"},
+			Shipping: nestedTestAddress{City: "Mumbai"},
+		},
+	})
+	if err != nil {
+		_ = writer.Close()
+		_ = file.Close()
+		t.Fatal(err)
+	}
+
+	if err := writer.Close(); err != nil {
+		_ = file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	metadata, err := ReadMetadata(path)
+	if err != nil {
+		t.Fatalf("ReadMetadata failed: %v", err)
+	}
+
+	if len(metadata.DetailedSchema) != 2 {
+		t.Fatalf("got %d top-level fields, want 2: %+v",
+			len(metadata.DetailedSchema), metadata.DetailedSchema)
+	}
+
+	for i, parentName := range []string{"billing", "shipping"} {
+		parent := metadata.DetailedSchema[i]
+
+		if parent.Name != parentName {
+			t.Errorf("parent %d name = %q, want %q", i, parent.Name, parentName)
+		}
+		if len(parent.Children) != 1 {
+			t.Fatalf("%s has %d children, want 1: %+v",
+				parentName, len(parent.Children), parent.Children)
+		}
+
+		child := parent.Children[0]
+		if child.Name != "city" {
+			t.Errorf("%s child name = %q, want city", parentName, child.Name)
+		}
+		if child.PhysicalType != "BYTE_ARRAY" {
+			t.Errorf("%s.city physical type = %q, want BYTE_ARRAY",
+				parentName, child.PhysicalType)
+		}
+		if child.LogicalType != "STRING" {
+			t.Errorf("%s.city logical type = %q, want STRING",
+				parentName, child.LogicalType)
+		}
+	}
+}
+
+// TestBuildDetailedSchemaWithoutLogicalType verifies that primitive fields
+// without a logical annotation retain an empty logical type.
+func TestBuildDetailedSchemaWithoutLogicalType(t *testing.T) {
+	fields := parquetgo.Group{
+		"flag": parquetgo.Required(parquetgo.Leaf(parquetgo.BooleanType)),
+	}.Fields()
+
+	got := buildDetailedSchema(fields)
+
+	if len(got) != 1 {
+		t.Fatalf("got %d fields, want 1", len(got))
+	}
+
+	field := got[0]
+
+	if field.Name != "flag" {
+		t.Errorf("Name = %q, want %q", field.Name, "flag")
+	}
+	if field.PhysicalType != "BOOLEAN" {
+		t.Errorf("PhysicalType = %q, want BOOLEAN", field.PhysicalType)
+	}
+	if field.LogicalType != "" {
+		t.Errorf("LogicalType = %q, want empty string", field.LogicalType)
+	}
+	if field.Repetition != "REQUIRED" {
+		t.Errorf("Repetition = %q, want REQUIRED", field.Repetition)
 	}
 }
