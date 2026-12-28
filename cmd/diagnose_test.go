@@ -59,7 +59,7 @@ func runDiagnoseForTest(t *testing.T, path string) (string, error) {
 	return output.String(), err
 }
 
-func TestRunDiagnoseReportsBothFindings(t *testing.T) {
+func TestRunDiagnoseReportsFindings(t *testing.T) {
 	email := "user@example.com"
 
 	path := createDiagnoseFixture(t, []diagnoseTestRecord{
@@ -79,6 +79,9 @@ func TestRunDiagnoseReportsBothFindings(t *testing.T) {
 		"2 nulls out of 3 rows (66.7%)",
 		"Severity: medium",
 		"Row groups are much smaller than recommended",
+		"Some Parquet row groups contain too few rows",
+		"1 of 1 row groups contain fewer than 10000 rows",
+		"row group 1 (3 rows)",
 		"Severity: high",
 		"Recommendation:",
 	} {
