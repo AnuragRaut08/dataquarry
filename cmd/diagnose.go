@@ -31,12 +31,16 @@ func runDiagnose(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("diagnose %q: %w", args[0], err)
 	}
 
-	dataset := summary.NewSummary(
+	dataset, err := summary.NewSummary(
 		"parquet",
 		metadata.NumRows,
 		metadata.NumRowGroups,
 		metadata.Columns,
 	)
+
+	if err != nil {
+		return fmt.Errorf("diagnose %q: %w", args[0], err)
+	}
 
 	findings := diagnose.HighNullRatioFindings(
 		metadata.NumRows,

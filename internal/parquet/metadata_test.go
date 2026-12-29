@@ -552,10 +552,10 @@ func rewriteParquetFooter(
 }
 
 func TestReadMetadataColumnMissingFromRowGroup(t *testing.T) {
-	columnIndexes := map[string]int{
-		"id":     0,
-		"salary": 1,
-	}
+	schema := parquetgo.SchemaOf(struct {
+		ID     int64 `parquet:"id"`
+		Salary int64 `parquet:"salary"`
+	}{})
 	columns := []summary.ColumnSummary{
 		{Name: "id"},
 		{Name: "salary"},
@@ -593,7 +593,10 @@ func TestReadMetadataColumnMissingFromRowGroup(t *testing.T) {
 		},
 	}
 
-	got := collectColumnChunkMetadata(rowGroups, columnIndexes, columns)
+	got, err := collectColumnChunkMetadata(rowGroups, schema, columns)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if got.rowGroupsWithColumn[1] != 2 {
 		t.Errorf("salary chunks counted = %d, want 2",
