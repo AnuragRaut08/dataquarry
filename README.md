@@ -46,6 +46,8 @@ The `inspect` command reads Parquet footer metadata and reports row counts, colu
 
 Inspection and diagnosis reject negative or overflowing row counts, column-chunk sizes, and null counts. The row-group counts must add up to the footer row count.
 
+In `inspect --format json`, `null_count` is a number (including zero) only when every row group supplies a count. Explicit footer counts take precedence. If a count is absent, complete page-index counts can supply it. Otherwise it is `null` and `null_count_known` is false. Consumers should handle this nullable field.
+
 ## Requirements
 
 - Go version specified in [`go.mod`](go.mod)

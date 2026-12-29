@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/AnuragRaut08/dataquarry/internal/parquet"
+	"github.com/AnuragRaut08/dataquarry/internal/summary"
 	parquetgo "github.com/parquet-go/parquet-go"
 )
 
@@ -377,11 +378,13 @@ func TestRunInspectJSON(t *testing.T) {
 			LogicalType:      column.LogicalType,
 			CompressedSize:   column.CompressedSize,
 			UncompressedSize: column.UncompressedSize,
-			NullCount:        column.NullCount,
 			NullCountKnown:   column.NullCountKnown,
 			CompressionCodec: column.CompressionCodec,
 		}
-		if got.Columns[i] != want {
+		if column.NullCountKnown {
+			want.NullCount = &column.NullCount
+		}
+		if !reflect.DeepEqual(got.Columns[i], want) {
 			t.Errorf("JSON column %d = %+v, want %+v", i, got.Columns[i], want)
 		}
 	}
@@ -484,5 +487,24 @@ func TestBuildInspectJSONResponseEmptySlices(t *testing.T) {
 	}
 	if string(got["detailed_schema"]) != "[]" {
 		t.Errorf("detailed_schema = %s, want []", got["detailed_schema"])
+	}
+}
+
+func TestInspectJSONNullCounts(t *testing.T) {
+	output := buildInspectJSONResponse(&parquet.Metadata{Columns: []summary.ColumnSummary{
+		{NullCountKnown: true}, {NullCount: 1}, {NullCountKnown: true, NullCount: 2},
+	}})
+	for i, want := range []string{"0", "null", "2"} {
+		data, err := json.Marshal(output.Columns[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(data, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if got := string(fields["null_count"]); got != want {
+			t.Errorf("column %d: got %s, want %s", i, got, want)
+		}
 	}
 }
