@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -446,7 +447,7 @@ func TestReadMetadataUnsupportedFormat(t *testing.T) {
 		t.Fatalf("expected unsupported format error, got: %v", err)
 	}
 
-	if !strings.Contains(err.Error(), path) {
+	if !strings.Contains(err.Error(), strconv.Quote(path)) {
 		t.Fatalf("expected error to include input path, got: %v", err)
 	}
 }

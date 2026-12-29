@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -130,7 +132,7 @@ func TestRunDiagnoseDoesNotPrintResultsOnInvalidFile(t *testing.T) {
 	if output != "" {
 		t.Fatalf("expected no partial output after failure, got: %s", output)
 	}
-	if !strings.Contains(err.Error(), path) {
+	if !strings.Contains(err.Error(), strconv.Quote(path)) {
 		t.Fatalf("expected error to contain input path, got: %v", err)
 	}
 }
@@ -147,7 +149,7 @@ func TestRunDiagnoseDirectoryInput(t *testing.T) {
 		t.Fatalf("expected diagnose context in error, got: %v", err)
 	}
 
-	if !strings.Contains(err.Error(), path) {
+	if !strings.Contains(err.Error(), strconv.Quote(path)) {
 		t.Fatalf("expected error to contain directory path %q, got: %v", path, err)
 	}
 }
@@ -155,6 +157,9 @@ func TestRunDiagnoseDirectoryInput(t *testing.T) {
 func TestCLICommandsReturnNonZeroExitStatusForInvalidInputs(t *testing.T) {
 	binaryPath := filepath.Join(t.TempDir(), "dataquarry")
 
+	if runtime.GOOS == "windows" {
+		binaryPath += ".exe"
+	}
 	build := exec.Command("go", "build", "-o", binaryPath, "..")
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("failed to build CLI: %v\n%s", err, output)
@@ -207,7 +212,7 @@ func assertCLICommandFails(t *testing.T, binaryPath, commandName, inputPath stri
 		t.Fatal("expected non-zero exit status, got 0")
 	}
 
-	if !strings.Contains(string(output), inputPath) {
+	if !strings.Contains(string(output), strconv.Quote(inputPath)) {
 		t.Errorf("expected output to contain input path %q, got: %s", inputPath, output)
 	}
 }
