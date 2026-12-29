@@ -800,3 +800,33 @@ func TestBuildDetailedSchemaWithoutLogicalType(t *testing.T) {
 		t.Errorf("Repetition = %q, want REQUIRED", field.Repetition)
 	}
 }
+
+// TestBuildDetailedSchemaPreservesMapLogicalType verifies that logical
+// annotations on group fields are preserved without assigning a physical type.
+func TestBuildDetailedSchemaPreservesMapLogicalType(t *testing.T) {
+	fields := parquetgo.Group{
+		"attributes": parquetgo.Required(
+			parquetgo.Map(parquetgo.String(), parquetgo.String()),
+		),
+	}.Fields()
+
+	got := buildDetailedSchema(fields)
+
+	if len(got) != 1 {
+		t.Fatalf("got %d fields, want 1", len(got))
+	}
+
+	field := got[0]
+
+	if field.LogicalType != "MAP" {
+		t.Errorf("LogicalType = %q, want MAP", field.LogicalType)
+	}
+
+	if field.PhysicalType != "" {
+		t.Errorf("PhysicalType = %q, want empty for group field", field.PhysicalType)
+	}
+
+	if len(field.Children) == 0 {
+		t.Error("expected nested children for MAP group")
+	}
+}

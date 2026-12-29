@@ -52,13 +52,16 @@ func buildDetailedSchema(fields []parquetgo.Field) []SchemaField {
 			entry.Repetition = "REPEATED"
 		}
 
-		if field.Leaf() {
-			typ := field.Type()
-			entry.PhysicalType = typ.Kind().String()
+		typ := field.Type()
 
-			if logical := typ.LogicalType(); logical != nil && logical.Value != nil {
-				entry.LogicalType = logical.Value.String()
-			}
+		// Logical annotations can exist on both primitive and group fields.
+		if logical := typ.LogicalType(); logical != nil && logical.Value != nil {
+			entry.LogicalType = logical.Value.String()
+		}
+
+		if field.Leaf() {
+			// Physical types apply only to primitive fields.
+			entry.PhysicalType = typ.Kind().String()
 		} else {
 			entry.Children = buildDetailedSchema(field.Fields())
 		}
