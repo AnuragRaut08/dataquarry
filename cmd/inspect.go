@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/AnuragRaut08/dataquarry/internal/parquet"
 	"github.com/spf13/cobra"
@@ -31,16 +32,46 @@ type inspectJSONColumn struct {
 	CompressionCodec string `json:"compression_codec"`
 }
 
+type inspectJSONSchemaField struct {
+	Name         string                   `json:"name"`
+	PhysicalType string                   `json:"physical_type,omitempty"`
+	LogicalType  string                   `json:"logical_type,omitempty"`
+	Repetition   string                   `json:"repetition"`
+	Children     []inspectJSONSchemaField `json:"children,omitempty"`
+}
+
 type inspectJSONOutput struct {
-	NumRows           int64               `json:"num_rows"`
-	NumColumns        int                 `json:"num_columns"`
-	NumRowGroups      int                 `json:"num_row_groups"`
-	CompressedSize    int64               `json:"compressed_size"`
-	UncompressedSize  int64               `json:"uncompressed_size"`
-	CompressionRatio  float64             `json:"compression_ratio"`
-	CompressionCodecs []string            `json:"compression_codecs"`
-	Schema            []string            `json:"schema"`
-	Columns           []inspectJSONColumn `json:"columns"`
+	NumRows           int64                    `json:"num_rows"`
+	NumColumns        int                      `json:"num_columns"`
+	NumRowGroups      int                      `json:"num_row_groups"`
+	CompressedSize    int64                    `json:"compressed_size"`
+	UncompressedSize  int64                    `json:"uncompressed_size"`
+	CompressionRatio  float64                  `json:"compression_ratio"`
+	CompressionCodecs []string                 `json:"compression_codecs"`
+	Schema            []string                 `json:"schema"`
+	Columns           []inspectJSONColumn      `json:"columns"`
+	DetailedSchema    []inspectJSONSchemaField `json:"detailed_schema"`
+}
+
+func buildInspectJSONSchema(fields []parquet.SchemaField) []inspectJSONSchemaField {
+	result := make([]inspectJSONSchemaField, 0, len(fields))
+
+	for _, field := range fields {
+		entry := inspectJSONSchemaField{
+			Name:         field.Name,
+			PhysicalType: field.PhysicalType,
+			LogicalType:  field.LogicalType,
+			Repetition:   field.Repetition,
+		}
+
+		if len(field.Children) > 0 {
+			entry.Children = buildInspectJSONSchema(field.Children)
+		}
+
+		result = append(result, entry)
+	}
+
+	return result
 }
 
 func buildInspectJSONResponse(metadata *parquet.Metadata) inspectJSONOutput {
@@ -54,6 +85,7 @@ func buildInspectJSONResponse(metadata *parquet.Metadata) inspectJSONOutput {
 		CompressionCodecs: append([]string{}, metadata.CompressionCodecs...),
 		Schema:            append([]string{}, metadata.Schema...),
 		Columns:           make([]inspectJSONColumn, len(metadata.Columns)),
+		DetailedSchema:    buildInspectJSONSchema(metadata.DetailedSchema),
 	}
 
 	for i, column := range metadata.Columns {
@@ -70,6 +102,31 @@ func buildInspectJSONResponse(metadata *parquet.Metadata) inspectJSONOutput {
 	}
 
 	return response
+}
+
+func writeInspectSchema(out interface {
+	Write([]byte) (int, error)
+}, fields []parquet.SchemaField, depth int) error {
+	for _, field := range fields {
+		indent := strings.Repeat("  ", depth)
+		label := fmt.Sprintf("%s%s (%s)", indent, field.Name, field.Repetition)
+
+		if field.PhysicalType != "" {
+			label += " — " + field.PhysicalType
+		}
+		if field.LogicalType != "" {
+			label += " (" + field.LogicalType + ")"
+		}
+
+		if _, err := fmt.Fprintln(out, label); err != nil {
+			return err
+		}
+
+		if err := writeInspectSchema(out, field.Children, depth+1); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func runInspect(cmd *cobra.Command, args []string) error {
@@ -139,29 +196,37 @@ func runInspect(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if len(metadata.Columns) == 0 {
+		if _, err := fmt.Fprintln(out, "• No columns"); err != nil {
+			return err
+		}
+	} else {
+		for _, column := range metadata.Columns {
+			typeLabel := column.Type
+			if column.LogicalType != "" {
+				if typeLabel != "" {
+					typeLabel += " (" + column.LogicalType + ")"
+				} else {
+					typeLabel = column.LogicalType
+				}
+			}
+			if typeLabel == "" {
+				if _, err := fmt.Fprintf(out, "• %s\n", column.Name); err != nil {
+					return err
+				}
+			} else if _, err := fmt.Fprintf(out, "• %s  %s\n", column.Name, typeLabel); err != nil {
+				return err
+			}
+		}
+	}
+
+	if _, err := fmt.Fprintln(out, "Detailed Schema"); err != nil {
+		return err
+	}
+	if len(metadata.DetailedSchema) == 0 {
 		_, err := fmt.Fprintln(out, "• No columns")
 		return err
 	}
-	for _, column := range metadata.Columns {
-		typeLabel := column.Type
-		if column.LogicalType != "" {
-			if typeLabel != "" {
-				typeLabel += " (" + column.LogicalType + ")"
-			} else {
-				typeLabel = column.LogicalType
-			}
-		}
-
-		if typeLabel == "" {
-			if _, err := fmt.Fprintf(out, "• %s\n", column.Name); err != nil {
-				return err
-			}
-		} else if _, err := fmt.Fprintf(out, "• %s  %s\n", column.Name, typeLabel); err != nil {
-			return err
-		}
-	}
-
-	return nil
+	return writeInspectSchema(out, metadata.DetailedSchema, 0)
 }
 
 func formatCount(n int64) string {

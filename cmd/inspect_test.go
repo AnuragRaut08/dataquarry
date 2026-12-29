@@ -75,8 +75,8 @@ func TestRunInspect(t *testing.T) {
 		"Compression Ratio:",
 		"Compression Codecs",
 		"Schema",
-		"id  INT64",
-		"name  BYTE_ARRAY (STRING)",
+		"id (REQUIRED) — INT64 (INT(64,true))",
+		"name (REQUIRED) — BYTE_ARRAY (STRING)",
 	} {
 		if !strings.Contains(got, expected) {
 			t.Errorf("output does not contain %q:\n%s", expected, got)
@@ -243,7 +243,6 @@ func TestRunInspectDefaultFormat(t *testing.T) {
 					typeLabel = column.LogicalType
 				}
 			}
-
 			if typeLabel == "" {
 				fmt.Fprintf(&expected, "• %s\n", column.Name)
 			} else {
@@ -252,6 +251,13 @@ func TestRunInspectDefaultFormat(t *testing.T) {
 		}
 	}
 
+	expected.WriteString("Detailed Schema\n")
+	if len(metadata.DetailedSchema) == 0 {
+		expected.WriteString("• No columns\n")
+	} else {
+		expected.WriteString("id (REQUIRED) — INT64 (INT(64,true))\n")
+		expected.WriteString("name (REQUIRED) — BYTE_ARRAY (STRING)\n")
+	}
 	if got := output.String(); got != expected.String() {
 		t.Errorf("default text output mismatch:\n--- got ---\n%s\n--- want ---\n%s",
 			got, expected.String())
@@ -314,6 +320,20 @@ func TestRunInspectJSON(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got.Schema, metadata.Schema) {
 		t.Errorf("Schema = %v, want %v", got.Schema, metadata.Schema)
+	}
+
+	wantDetailedSchema := buildInspectJSONSchema(metadata.DetailedSchema)
+	if !reflect.DeepEqual(got.DetailedSchema, wantDetailedSchema) {
+		t.Errorf("DetailedSchema = %+v, want %+v", got.DetailedSchema, wantDetailedSchema)
+	}
+	if len(got.DetailedSchema) != 2 {
+		t.Fatalf("DetailedSchema has %d fields, want 2: %+v",
+			len(got.DetailedSchema), got.DetailedSchema)
+	}
+	if got.DetailedSchema[0].Name != "id" ||
+		got.DetailedSchema[0].PhysicalType != "INT64" ||
+		got.DetailedSchema[0].Repetition != "REQUIRED" {
+		t.Errorf("unexpected JSON id schema field: %+v", got.DetailedSchema[0])
 	}
 	if len(got.Columns) != len(metadata.Columns) {
 		t.Fatalf("got %d JSON columns, want %d", len(got.Columns), len(metadata.Columns))
@@ -410,6 +430,9 @@ func TestBuildInspectJSONResponseEmptySlices(t *testing.T) {
 	if response.Schema == nil {
 		t.Fatal("Schema should be an empty slice, not nil")
 	}
+	if response.DetailedSchema == nil {
+		t.Fatal("DetailedSchema should be an empty slice, not nil")
+	}
 
 	encoded, err := json.Marshal(response)
 	if err != nil {
@@ -426,5 +449,8 @@ func TestBuildInspectJSONResponseEmptySlices(t *testing.T) {
 	}
 	if string(got["schema"]) != "[]" {
 		t.Errorf("schema = %s, want []", got["schema"])
+	}
+	if string(got["detailed_schema"]) != "[]" {
+		t.Errorf("detailed_schema = %s, want []", got["detailed_schema"])
 	}
 }
