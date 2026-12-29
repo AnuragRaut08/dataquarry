@@ -130,19 +130,20 @@ type columnChunkResult struct {
 }
 
 // Collect by leaf index so nested and literal dotted paths remain distinct.
-func collectColumnChunkMetadata(groups []format.RowGroup, schema *parquetgo.Schema, columns []summary.ColumnSummary) (columnChunkResult, error) {
+func collectColumnChunkMetadata(groups []format.RowGroup, schema *parquetgo.Schema, columns []summary.ColumnSummary, pageIndexes []format.ColumnIndex) (columnChunkResult, error) {
 	result := columnChunkResult{
 		columnCodecSets:        make([]map[string]struct{}, len(columns)),
 		rowGroupsWithColumn:    make([]int, len(columns)),
 		rowGroupsWithNullStats: make([]int, len(columns)),
 		rowCounts:              make([]int64, 0, len(groups)),
 	}
+	pageIndexOffset := 0
 	for i, group := range groups {
 		if err := summary.AddMeasurement(&result.rows, group.NumRows, "row count"); err != nil {
 			return columnChunkResult{}, fmt.Errorf("row group %d: %w", i, err)
 		}
 		result.rowCounts = append(result.rowCounts, group.NumRows)
-		for _, chunk := range group.Columns {
+		for columnChunkIndex, chunk := range group.Columns {
 			m := chunk.MetaData
 			leaf, ok := schema.Lookup(m.PathInSchema...)
 			if !ok {
@@ -158,10 +159,44 @@ func collectColumnChunkMetadata(groups []format.RowGroup, schema *parquetgo.Sche
 			}
 			result.columnCodecSets[index][col.CompressionCodec] = struct{}{}
 			result.rowGroupsWithColumn[index]++
+
+			var chunkNullCount int64
+			chunkNullCountKnown := false
+
+			// Positive footer statistics are authoritative and must use the
+			// overflow-safe aggregation path.
 			if m.Statistics.NullCount > 0 {
+				chunkNullCount = m.Statistics.NullCount
+				chunkNullCountKnown = true
+			} else {
+				// Page indexes can explicitly establish a zero null count.
+				pageIndexPosition := pageIndexOffset + columnChunkIndex
+				if pageIndexPosition < len(pageIndexes) {
+					pageIndex := pageIndexes[pageIndexPosition]
+					if len(pageIndex.NullPages) > 0 &&
+						len(pageIndex.NullCounts) == len(pageIndex.NullPages) {
+						chunkNullCountKnown = true
+						for _, count := range pageIndex.NullCounts {
+							if count < 0 {
+								chunkNullCountKnown = false
+								break
+							}
+							if err := summary.AddMeasurement(&chunkNullCount, count, "null count"); err != nil {
+								return columnChunkResult{}, fmt.Errorf("row group %d column %q: %w", i, col.Name, err)
+							}
+						}
+					}
+				}
+			}
+
+			if chunkNullCountKnown {
+				if err := summary.AddMeasurement(&col.NullCount, chunkNullCount, "null count"); err != nil {
+					return columnChunkResult{}, fmt.Errorf("row group %d column %q: %w", i, col.Name, err)
+				}
 				result.rowGroupsWithNullStats[index]++
 			}
 		}
+		pageIndexOffset += len(group.Columns)
 	}
 	return result, nil
 }
@@ -171,9 +206,6 @@ func addChunk(col *summary.ColumnSummary, m format.ColumnMetaData) error {
 		return err
 	}
 	if err := summary.AddMeasurement(&col.UncompressedSize, m.TotalUncompressedSize, "uncompressed size"); err != nil {
-		return err
-	}
-	if err := summary.AddMeasurement(&col.NullCount, m.Statistics.NullCount, "null count"); err != nil {
 		return err
 	}
 	col.Type = m.Type.String()
@@ -213,6 +245,16 @@ func ReadMetadata(path string) (*Metadata, error) {
 	}
 
 	footer := pf.Metadata()
+
+	// Read page indexes separately to detect explicit zero null counts.
+	var pageIndexes []format.ColumnIndex
+	if len(footer.RowGroups) > 0 && len(footer.RowGroups[0].Columns) > 0 {
+		indexes, _, indexErr := pf.ReadPageIndex()
+		if indexErr == nil {
+			pageIndexes = indexes
+		}
+	}
+
 	parquetSchema := pf.Schema()
 	schemaColumns := parquetSchema.Columns()
 	schema := columnNames(schemaColumns)
@@ -231,7 +273,7 @@ func ReadMetadata(path string) (*Metadata, error) {
 		}
 	}
 
-	chunks, err := collectColumnChunkMetadata(footer.RowGroups, parquetSchema, columnSummaries)
+	chunks, err := collectColumnChunkMetadata(footer.RowGroups, parquetSchema, columnSummaries, pageIndexes)
 	if err != nil {
 		return nil, fmt.Errorf("invalid parquet metadata in %q: %w", path, err)
 	}

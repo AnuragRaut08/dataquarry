@@ -226,7 +226,49 @@ func runInspect(cmd *cobra.Command, args []string) error {
 		_, err := fmt.Fprintln(out, "• No columns")
 		return err
 	}
-	return writeInspectSchema(out, metadata.DetailedSchema, 0)
+	if len(metadata.DetailedSchema) == 0 {
+		if _, err := fmt.Fprintln(out, "• No columns"); err != nil {
+			return err
+		}
+	} else if err := writeInspectSchema(out, metadata.DetailedSchema, 0); err != nil {
+		return err
+	}
+
+	if _, err := fmt.Fprintln(out, "Column Statistics"); err != nil {
+		return err
+	}
+
+	if len(metadata.Columns) == 0 {
+		if _, err := fmt.Fprintln(out, "• No columns"); err != nil {
+			return err
+		}
+	} else {
+		for _, column := range metadata.Columns {
+			nullCount := "N/A"
+			nullPercentage := "N/A"
+
+			if column.NullCountKnown {
+				nullCount = formatCount(column.NullCount)
+				if !column.Repeated && metadata.NumRows > 0 &&
+					column.NullCount <= metadata.NumRows {
+					percentage := float64(column.NullCount) / float64(metadata.NumRows) * 100
+					nullPercentage = fmt.Sprintf("%.1f%%", percentage)
+				}
+			}
+
+			if _, err := fmt.Fprintf(
+				out,
+				"• %s: %s nulls (%s)\n",
+				column.Name,
+				nullCount,
+				nullPercentage,
+			); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
 }
 
 func formatCount(n int64) string {

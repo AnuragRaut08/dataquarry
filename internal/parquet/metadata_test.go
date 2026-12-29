@@ -219,8 +219,8 @@ func TestReadMetadataNullCountStatistics(t *testing.T) {
 	if !ok {
 		t.Fatal("id column not found")
 	}
-	if idColumn.NullCountKnown {
-		t.Error("id zero null count should remain unknown with the current conservative implementation")
+	if !idColumn.NullCountKnown {
+		t.Error("id zero null count should be known when page-index statistics are present")
 	}
 }
 
@@ -262,8 +262,8 @@ func TestReadMetadataZeroNullCount(t *testing.T) {
 		if column.NullCount != 0 {
 			t.Errorf("column %q: expected zero nulls, got %d", column.Name, column.NullCount)
 		}
-		if column.NullCountKnown {
-			t.Errorf("column %q: expected zero null count to remain unknown", column.Name)
+		if !column.NullCountKnown {
+			t.Errorf("column %q: expected zero null count to be known", column.Name)
 		}
 	}
 }
@@ -391,16 +391,16 @@ func TestReadMetadataNullCountsAcrossRowGroups(t *testing.T) {
 		t.Errorf("email CompressionCodecs = %v, want [UNCOMPRESSED]",
 			emailColumn.CompressionCodecs)
 	}
-	if emailColumn.NullCountKnown {
-		t.Error("email null count should remain unknown when zero-null statistics presence cannot be verified")
+	if !emailColumn.NullCountKnown {
+		t.Error("email null count should be known when page-index statistics are present")
 	}
 
 	idColumn, ok := columns["id"]
 	if !ok {
 		t.Fatal("id column not found")
 	}
-	if idColumn.NullCountKnown {
-		t.Error("id null count should remain unknown when row groups report zero nulls")
+	if !idColumn.NullCountKnown {
+		t.Error("id null count should be known when page-index statistics are present")
 	}
 
 	if len(idColumn.CompressionCodecs) != 1 ||
@@ -613,7 +613,7 @@ func TestReadMetadataColumnMissingFromRowGroup(t *testing.T) {
 		},
 	}
 
-	got, err := collectColumnChunkMetadata(rowGroups, schema, columns)
+	got, err := collectColumnChunkMetadata(rowGroups, schema, columns, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -843,5 +843,112 @@ func TestBuildDetailedSchemaPreservesMapLogicalType(t *testing.T) {
 
 	if len(field.Children) == 0 {
 		t.Error("expected nested children for MAP group")
+	}
+}
+
+func TestReadMetadataMissingNullStatistics(t *testing.T) {
+	original, err := os.ReadFile(filepath.Join("testdata", "inspection.parquet"))
+	if err != nil {
+		t.Fatalf("read inspection fixture: %v", err)
+	}
+
+	modified := rewriteParquetFooter(t, original, func(metadata *format.FileMetaData) {
+		for rowGroupIndex := range metadata.RowGroups {
+			foundSalary := false
+
+			for columnIndex := range metadata.RowGroups[rowGroupIndex].Columns {
+				column := &metadata.RowGroups[rowGroupIndex].Columns[columnIndex]
+
+				column.ColumnIndexOffset = 0
+				column.ColumnIndexLength = 0
+				column.OffsetIndexOffset = 0
+				column.OffsetIndexLength = 0
+
+				if strings.Join(column.MetaData.PathInSchema, ".") == "salary" {
+					column.MetaData.Statistics = format.Statistics{}
+					foundSalary = true
+				}
+			}
+
+			if !foundSalary {
+				t.Fatalf("salary column not found in row group %d", rowGroupIndex)
+			}
+		}
+	})
+
+	path := filepath.Join(t.TempDir(), "missing-null-statistics.parquet")
+	if err := os.WriteFile(path, modified, 0o644); err != nil {
+		t.Fatalf("write modified fixture: %v", err)
+	}
+
+	metadata, err := ReadMetadata(path)
+	if err != nil {
+		t.Fatalf("ReadMetadata failed: %v", err)
+	}
+
+	for _, column := range metadata.Columns {
+		if column.Name == "salary" {
+			if column.NullCountKnown {
+				t.Error("salary null count should be unknown when footer and page-index statistics are missing")
+			}
+			if column.NullCount != 0 {
+				t.Errorf("salary NullCount = %d, want 0 when unknown", column.NullCount)
+			}
+			return
+		}
+	}
+
+	t.Fatal("salary column not found in metadata")
+}
+
+func TestReadMetadataAllNullValues(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "all-null.parquet")
+
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writer := parquetgo.NewGenericWriter[nullableTestRecord](file)
+	_, err = writer.Write([]nullableTestRecord{
+		{ID: 1, Email: nil},
+		{ID: 2, Email: nil},
+		{ID: 3, Email: nil},
+	})
+	if err != nil {
+		_ = writer.Close()
+		_ = file.Close()
+		t.Fatal(err)
+	}
+
+	if err := writer.Close(); err != nil {
+		_ = file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	metadata, err := ReadMetadata(path)
+	if err != nil {
+		t.Fatalf("ReadMetadata failed: %v", err)
+	}
+
+	var emailColumn *summary.ColumnSummary
+	for i := range metadata.Columns {
+		if metadata.Columns[i].Name == "email" {
+			emailColumn = &metadata.Columns[i]
+			break
+		}
+	}
+
+	if emailColumn == nil {
+		t.Fatal("email column not found")
+	}
+	if emailColumn.NullCount != 3 {
+		t.Errorf("email NullCount = %d, want 3", emailColumn.NullCount)
+	}
+	if !emailColumn.NullCountKnown {
+		t.Error("email null count should be known")
 	}
 }
