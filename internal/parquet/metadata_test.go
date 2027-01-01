@@ -1,6 +1,7 @@
 package parquet
 
 import (
+	"bytes"
 	"encoding/binary"
 	"os"
 	"path/filepath"
@@ -613,7 +614,11 @@ func TestReadMetadataColumnMissingFromRowGroup(t *testing.T) {
 		},
 	}
 
-	got, err := collectColumnChunkMetadata(rowGroups, schema, columns, nil)
+	counts := make([]nullGroup, len(rowGroups))
+	for i, group := range rowGroups {
+		counts[i].Columns = make([]nullColumn, len(group.Columns))
+	}
+	got, err := collectColumnChunkMetadata(rowGroups, counts, schema, columns, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -847,58 +852,100 @@ func TestBuildDetailedSchemaPreservesMapLogicalType(t *testing.T) {
 }
 
 func TestReadMetadataMissingNullStatistics(t *testing.T) {
-	original, err := os.ReadFile(filepath.Join("testdata", "inspection.parquet"))
+	type record struct{ Value *string }
+	value := "only value"
+	path := filepath.Join(t.TempDir(), "counts.parquet")
+	if err := parquetgo.WriteFile(path, []record{{nil}, {&value}}, parquetgo.MaxRowsPerRowGroup(1)); err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("read inspection fixture: %v", err)
+		t.Fatal(err)
 	}
 
-	modified := rewriteParquetFooter(t, original, func(metadata *format.FileMetaData) {
-		for rowGroupIndex := range metadata.RowGroups {
-			foundSalary := false
-
-			for columnIndex := range metadata.RowGroups[rowGroupIndex].Columns {
-				column := &metadata.RowGroups[rowGroupIndex].Columns[columnIndex]
-
-				column.ColumnIndexOffset = 0
-				column.ColumnIndexLength = 0
-				column.OffsetIndexOffset = 0
-				column.OffsetIndexLength = 0
-
-				if strings.Join(column.MetaData.PathInSchema, ".") == "salary" {
-					column.MetaData.Statistics = format.Statistics{}
-					foundSalary = true
+	for _, tc := range []struct {
+		name                                     string
+		omitStats, omitCount, keepIndexes, known bool
+	}{
+		{name: "explicit zero", known: true},
+		{name: "missing null_count", omitCount: true},
+		{name: "absent Statistics", omitStats: true},
+		{name: "page index fallback", omitStats: true, keepIndexes: true, known: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var target format.ColumnMetaData
+			data := rewriteParquetFooter(t, original, func(meta *format.FileMetaData) {
+				target = meta.RowGroups[1].Columns[0].MetaData
+				if !tc.keepIndexes {
+					for _, group := range meta.RowGroups {
+						c := &group.Columns[0]
+						c.ColumnIndexOffset, c.ColumnIndexLength = 0, 0
+						c.OffsetIndexOffset, c.OffsetIndexLength = 0, 0
+					}
 				}
+			})
+			if tc.omitStats || tc.omitCount {
+				data = omitFooterNullCount(t, data, target, tc.omitStats)
 			}
-
-			if !foundSalary {
-				t.Fatalf("salary column not found in row group %d", rowGroupIndex)
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
 			}
-		}
-	})
-
-	path := filepath.Join(t.TempDir(), "missing-null-statistics.parquet")
-	if err := os.WriteFile(path, modified, 0o644); err != nil {
-		t.Fatalf("write modified fixture: %v", err)
+			got, err := ReadMetadata(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The first group contributes one null. Never expose a partial sum.
+			var want int64
+			if tc.known {
+				want = 1
+			}
+			if c := got.Columns[0]; c.NullCountKnown != tc.known || c.NullCount != want {
+				t.Fatalf("got count %d (known %t), want %d (known %t)", c.NullCount, c.NullCountKnown, want, tc.known)
+			}
+		})
 	}
+}
 
-	metadata, err := ReadMetadata(path)
+// format.ColumnMetaData always writes Statistics and its zero null_count.
+// Encode the required fields directly so field 12 can be omitted entirely.
+func omitFooterNullCount(t *testing.T, data []byte, m format.ColumnMetaData, omitStats bool) []byte {
+	t.Helper()
+	type stats struct {
+		Distinct int64 `thrift:"4"`
+	}
+	replacement := struct {
+		Type             format.Type                   `thrift:"1,required"`
+		Encoding         thrift.Slice[format.Encoding] `thrift:"2,required"`
+		Path             thrift.Slice[string]          `thrift:"3,required"`
+		Codec            format.CompressionCodec       `thrift:"4,required"`
+		Values           int64                         `thrift:"5,required"`
+		Uncompressed     int64                         `thrift:"6,required"`
+		Compressed       int64                         `thrift:"7,required"`
+		DataOffset       int64                         `thrift:"9,required"`
+		DictionaryOffset int64                         `thrift:"11,optional"`
+		Statistics       *stats                        `thrift:"12,optional"`
+	}{m.Type, m.Encoding, m.PathInSchema, m.Codec, m.NumValues, m.TotalUncompressedSize, m.TotalCompressedSize, m.DataPageOffset, m.DictionaryPageOffset, nil}
+	if !omitStats {
+		replacement.Statistics = &stats{Distinct: 1}
+	}
+	protocol := new(thrift.CompactProtocol)
+	old, err := thrift.Marshal(protocol, &m)
 	if err != nil {
-		t.Fatalf("ReadMetadata failed: %v", err)
+		t.Fatal(err)
 	}
-
-	for _, column := range metadata.Columns {
-		if column.Name == "salary" {
-			if column.NullCountKnown {
-				t.Error("salary null count should be unknown when footer and page-index statistics are missing")
-			}
-			if column.NullCount != 0 {
-				t.Errorf("salary NullCount = %d, want 0 when unknown", column.NullCount)
-			}
-			return
-		}
+	updated, err := thrift.Marshal(protocol, &replacement)
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	t.Fatal("salary column not found in metadata")
+	start := len(data) - 8 - int(binary.LittleEndian.Uint32(data[len(data)-8:]))
+	footer := data[start : len(data)-8]
+	if bytes.Count(footer, old) != 1 {
+		t.Fatal("expected one matching column chunk")
+	}
+	footer = bytes.Replace(footer, old, updated, 1)
+	data = append(data[:start], footer...)
+	data = binary.LittleEndian.AppendUint32(data, uint32(len(footer)))
+	return append(data, "PAR1"...)
 }
 
 func TestReadMetadataAllNullValues(t *testing.T) {

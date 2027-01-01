@@ -130,7 +130,7 @@ type columnChunkResult struct {
 }
 
 // Collect by leaf index so nested and literal dotted paths remain distinct.
-func collectColumnChunkMetadata(groups []format.RowGroup, schema *parquetgo.Schema, columns []summary.ColumnSummary, pageIndexes []format.ColumnIndex) (columnChunkResult, error) {
+func collectColumnChunkMetadata(groups []format.RowGroup, counts []nullGroup, schema *parquetgo.Schema, columns []summary.ColumnSummary, pageIndexes []format.ColumnIndex) (columnChunkResult, error) {
 	result := columnChunkResult{
 		columnCodecSets:        make([]map[string]struct{}, len(columns)),
 		rowGroupsWithColumn:    make([]int, len(columns)),
@@ -143,6 +143,9 @@ func collectColumnChunkMetadata(groups []format.RowGroup, schema *parquetgo.Sche
 			return columnChunkResult{}, fmt.Errorf("row group %d: %w", i, err)
 		}
 		result.rowCounts = append(result.rowCounts, group.NumRows)
+		if len(counts[i].Columns) != len(group.Columns) {
+			return columnChunkResult{}, fmt.Errorf("row group %d: inconsistent column chunks", i)
+		}
 		for columnChunkIndex, chunk := range group.Columns {
 			m := chunk.MetaData
 			leaf, ok := schema.Lookup(m.PathInSchema...)
@@ -160,16 +163,10 @@ func collectColumnChunkMetadata(groups []format.RowGroup, schema *parquetgo.Sche
 			result.columnCodecSets[index][col.CompressionCodec] = struct{}{}
 			result.rowGroupsWithColumn[index]++
 
-			var chunkNullCount int64
-			chunkNullCountKnown := false
-
-			// Positive footer statistics are authoritative and must use the
-			// overflow-safe aggregation path.
-			if m.Statistics.NullCount > 0 {
-				chunkNullCount = m.Statistics.NullCount
-				chunkNullCountKnown = true
-			} else {
-				// Page indexes can explicitly establish a zero null count.
+			// An explicit footer count, including zero, takes precedence.
+			chunkNullCount, chunkNullCountKnown := counts[i].Columns[columnChunkIndex].Metadata.Statistics.Count.Get()
+			if !chunkNullCountKnown {
+				// Fall back to complete page counts when the footer omits the count.
 				pageIndexPosition := pageIndexOffset + columnChunkIndex
 				if pageIndexPosition < len(pageIndexes) {
 					pageIndex := pageIndexes[pageIndexPosition]
@@ -245,8 +242,15 @@ func ReadMetadata(path string) (*Metadata, error) {
 	}
 
 	footer := pf.Metadata()
+	counts, err := readNullCounts(file, info.Size())
+	if err != nil {
+		return nil, fmt.Errorf("read null counts from %q: %w", path, err)
+	}
+	if len(counts) != len(footer.RowGroups) {
+		return nil, fmt.Errorf("inconsistent row groups in %q", path)
+	}
 
-	// Read page indexes separately to detect explicit zero null counts.
+	// Read page indexes separately for chunks without footer counts.
 	var pageIndexes []format.ColumnIndex
 	if len(footer.RowGroups) > 0 && len(footer.RowGroups[0].Columns) > 0 {
 		indexes, _, indexErr := pf.ReadPageIndex()
@@ -273,7 +277,7 @@ func ReadMetadata(path string) (*Metadata, error) {
 		}
 	}
 
-	chunks, err := collectColumnChunkMetadata(footer.RowGroups, parquetSchema, columnSummaries, pageIndexes)
+	chunks, err := collectColumnChunkMetadata(footer.RowGroups, counts, parquetSchema, columnSummaries, pageIndexes)
 	if err != nil {
 		return nil, fmt.Errorf("invalid parquet metadata in %q: %w", path, err)
 	}
@@ -283,8 +287,11 @@ func ReadMetadata(path string) (*Metadata, error) {
 
 	for i := range columnSummaries {
 		columnSummaries[i].NullCountKnown =
-			chunks.rowGroupsWithColumn[i] > 0 &&
-				chunks.rowGroupsWithColumn[i] == chunks.rowGroupsWithNullStats[i]
+			len(footer.RowGroups) > 0 && chunks.rowGroupsWithNullStats[i] == len(footer.RowGroups)
+
+		if !columnSummaries[i].NullCountKnown {
+			columnSummaries[i].NullCount = 0
+		}
 
 		columnCodecs := make([]string, 0, len(chunks.columnCodecSets[i]))
 		for codec := range chunks.columnCodecSets[i] {

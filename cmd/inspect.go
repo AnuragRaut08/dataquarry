@@ -27,7 +27,7 @@ type inspectJSONColumn struct {
 	LogicalType      string `json:"logical_type"`
 	CompressedSize   int64  `json:"compressed_size"`
 	UncompressedSize int64  `json:"uncompressed_size"`
-	NullCount        int64  `json:"null_count"`
+	NullCount        *int64 `json:"null_count"`
 	NullCountKnown   bool   `json:"null_count_known"`
 	CompressionCodec string `json:"compression_codec"`
 }
@@ -95,9 +95,11 @@ func buildInspectJSONResponse(metadata *parquet.Metadata) inspectJSONOutput {
 			LogicalType:      column.LogicalType,
 			CompressedSize:   column.CompressedSize,
 			UncompressedSize: column.UncompressedSize,
-			NullCount:        column.NullCount,
 			NullCountKnown:   column.NullCountKnown,
 			CompressionCodec: column.CompressionCodec,
+		}
+		if column.NullCountKnown {
+			response.Columns[i].NullCount = &metadata.Columns[i].NullCount
 		}
 	}
 
