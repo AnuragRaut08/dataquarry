@@ -16,8 +16,8 @@ import (
 )
 
 type inspectTestRecord struct {
-	ID   int64  `parquet:"id"`
-	Name string `parquet:"name"`
+	ID   int64   `parquet:"id"`
+	Name *string `parquet:"name"`
 }
 
 func createInspectFixture(t *testing.T) string {
@@ -30,9 +30,10 @@ func createInspectFixture(t *testing.T) string {
 	}
 
 	writer := parquetgo.NewGenericWriter[inspectTestRecord](file)
+	name := "alice"
 	_, writeErr := writer.Write([]inspectTestRecord{
-		{ID: 1, Name: "alice"},
-		{ID: 2, Name: "bob"},
+		{ID: 1, Name: &name},
+		{ID: 2, Name: nil},
 	})
 	closeWriterErr := writer.Close()
 	closeFileErr := file.Close()
@@ -77,8 +78,12 @@ func TestRunInspect(t *testing.T) {
 		"Compression Codecs",
 		"Schema",
 		"id (REQUIRED) — INT64 (INT(64,true))",
-		"name (REQUIRED) — BYTE_ARRAY (STRING)",
-	} {
+		"name (OPTIONAL) — BYTE_ARRAY (STRING)",
+		"Column Statistics",
+		"• id: 0 nulls (0.0%)",
+		"• name: 1 nulls (50.0%)",
+		"INT64 (INT(64,true))",
+		"BYTE_ARRAY (STRING)"} {
 		if !strings.Contains(got, expected) {
 			t.Errorf("output does not contain %q:\n%s", expected, got)
 		}
@@ -257,8 +262,34 @@ func TestRunInspectDefaultFormat(t *testing.T) {
 		expected.WriteString("• No columns\n")
 	} else {
 		expected.WriteString("id (REQUIRED) — INT64 (INT(64,true))\n")
-		expected.WriteString("name (REQUIRED) — BYTE_ARRAY (STRING)\n")
+		expected.WriteString("name (OPTIONAL) — BYTE_ARRAY (STRING)\n")
 	}
+
+	expected.WriteString("Column Statistics\n")
+	if len(metadata.Columns) == 0 {
+		expected.WriteString("• No columns\n")
+	} else {
+		for _, column := range metadata.Columns {
+			nullCount := "N/A"
+			nullPercentage := "N/A"
+			if column.NullCountKnown {
+				nullCount = formatCount(column.NullCount)
+				if !column.Repeated && metadata.NumRows > 0 &&
+					column.NullCount <= metadata.NumRows {
+					percentage := float64(column.NullCount) / float64(metadata.NumRows) * 100
+					nullPercentage = fmt.Sprintf("%.1f%%", percentage)
+				}
+			}
+			fmt.Fprintf(
+				&expected,
+				"• %s: %s nulls (%s)\n",
+				column.Name,
+				nullCount,
+				nullPercentage,
+			)
+		}
+	}
+
 	if got := output.String(); got != expected.String() {
 		t.Errorf("default text output mismatch:\n--- got ---\n%s\n--- want ---\n%s",
 			got, expected.String())

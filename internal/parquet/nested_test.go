@@ -118,8 +118,22 @@ func TestRepeatedLeavesDoNotProduceRowNullRatios(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(m.Columns) != 2 || !m.Columns[1].NullCountKnown || m.Columns[1].NullCount != 1 {
-		t.Fatalf("missing list statistics: %+v", m.Columns)
+	if len(m.Columns) != 2 {
+		t.Fatalf("got %d columns, want 2: %+v", len(m.Columns), m.Columns)
+	}
+
+	if m.Columns[0].Name != "profile.id" || m.Columns[0].Repeated {
+		t.Errorf("profile.id should be a non-repeated leaf: %+v", m.Columns[0])
+	}
+	if !m.Columns[0].NullCountKnown || m.Columns[0].NullCount != 1 {
+		t.Errorf("unexpected profile.id null statistics: %+v", m.Columns[0])
+	}
+
+	if m.Columns[1].Name != "items.list.element.id" || !m.Columns[1].Repeated {
+		t.Errorf("items.list.element.id should be a repeated leaf: %+v", m.Columns[1])
+	}
+	if !m.Columns[1].NullCountKnown || m.Columns[1].NullCount != 1 {
+		t.Errorf("unexpected list null statistics: %+v", m.Columns[1])
 	}
 	if got := diagnose.HighNullRatioFindings(m.NumRows, m.Columns); len(got) != 1 || !strings.Contains(got[0].Title, "profile.id") {
 		t.Fatalf("expected one row-level finding for profile.id, got %+v", got)
