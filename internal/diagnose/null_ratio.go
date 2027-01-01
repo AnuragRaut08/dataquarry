@@ -1,5 +1,3 @@
-
-
 package diagnose
 
 import (
@@ -45,7 +43,7 @@ func HighNullRatioFindings(
 			continue
 		}
 
-		findings = append(findings, NewFinding(
+		findings = append(findings, NewFindingWithExplanation(
 			fmt.Sprintf("Column %q has a high null ratio", column.Name),
 			severity,
 			fmt.Sprintf(
@@ -55,6 +53,7 @@ func HighNullRatioFindings(
 				numRows,
 				ratio*100,
 			),
+			"A high proportion of missing values can make this column less useful for analysis and may indicate incomplete data collection.",
 			"Check whether the column is necessary and investigate why values are missing.",
 		))
 	}

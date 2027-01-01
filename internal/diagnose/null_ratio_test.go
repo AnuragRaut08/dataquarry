@@ -91,6 +91,9 @@ func TestHighNullRatioFindings(t *testing.T) {
 			if got.Evidence == "" {
 				t.Error("expected evidence to be populated")
 			}
+			if got.Explanation == "" {
+				t.Error("expected explanation to be populated")
+			}
 			if got.Fix == "" {
 				t.Error("expected recommendation to be populated")
 			}

@@ -30,7 +30,7 @@ func SmallRowGroupFindings(dataset summary.Summary) []Finding {
 	}
 
 	return []Finding{
-		NewFinding(
+		NewFindingWithExplanation(
 			"Row groups are much smaller than recommended",
 			SeverityHigh,
 			fmt.Sprintf(
@@ -38,6 +38,7 @@ func SmallRowGroupFindings(dataset summary.Summary) []Finding {
 				formatBytes(averageSize),
 				dataset.NumRowGroups,
 			),
+			"Small row groups can increase metadata overhead and reduce read efficiency for analytical workloads.",
 			"Rewrite the file using a larger target row group size, for example approximately 128 MiB.",
 		),
 	}

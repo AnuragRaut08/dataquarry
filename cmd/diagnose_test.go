@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/AnuragRaut08/dataquarry/internal/diagnose"
 	parquetgo "github.com/parquet-go/parquet-go"
 )
 
@@ -85,11 +86,39 @@ func TestRunDiagnoseReportsFindings(t *testing.T) {
 		"1 of 1 row groups contain fewer than 10000 rows",
 		"row group 1 (3 rows)",
 		"Severity: high",
-		"Recommendation:",
+		"Finding 1: Column \"email\" has a high null ratio\n" +
+			"Severity: medium\n" +
+			"Evidence: Column \"email\" has 2 nulls out of 3 rows (66.7%).\n" +
+			"Explanation: A high proportion of missing values can make this column less useful for analysis and may indicate incomplete data collection.\n" +
+			"Recommendation: Check whether the column is necessary and investigate why values are missing.\n",
+		"Explanation: Small row groups can increase metadata overhead and reduce read efficiency for analytical workloads.\n" +
+			"Recommendation: Rewrite the file using a larger target row group size, for example approximately 128 MiB.\n",
 	} {
 		if !strings.Contains(output, expected) {
 			t.Errorf("output does not contain %q:\n%s", expected, output)
 		}
+	}
+}
+
+func TestWriteFindingWithoutRecommendation(t *testing.T) {
+	finding := diagnose.Finding{
+		Title:       "Test finding",
+		Severity:    diagnose.Severity("medium"),
+		Evidence:    "Test evidence",
+		Explanation: "This explains why the finding matters.",
+	}
+
+	var output bytes.Buffer
+	if err := writeFinding(&output, 1, finding); err != nil {
+		t.Fatalf("writeFinding returned an error: %v", err)
+	}
+
+	got := output.String()
+	if !strings.Contains(got, "Explanation: This explains why the finding matters.") {
+		t.Errorf("expected explanation in output, got: %s", got)
+	}
+	if strings.Contains(got, "Recommendation:") {
+		t.Errorf("did not expect a recommendation, got: %s", got)
 	}
 }
 
