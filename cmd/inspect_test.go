@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -122,7 +123,7 @@ func TestRunInspectInvalidFile(t *testing.T) {
 		t.Fatalf("expected inspect context in error, got: %v", err)
 	}
 
-	if !strings.Contains(err.Error(), path) {
+	if !strings.Contains(err.Error(), strconv.Quote(path)) {
 		t.Fatalf("expected error to contain directory path %q, got: %v", path, err)
 	}
 }
@@ -138,7 +139,7 @@ func TestRunInspectDirectoryInput(t *testing.T) {
 	if !strings.Contains(err.Error(), "inspect") {
 		t.Fatalf("expected inspect context in error, got: %v", err)
 	}
-	if !strings.Contains(err.Error(), path) {
+	if !strings.Contains(err.Error(), strconv.Quote(path)) {
 		t.Fatalf("expected error to contain directory path %q, got: %v", path, err)
 	}
 }
@@ -163,7 +164,7 @@ func TestRunInspectDoesNotPrintSummaryOnInvalidFile(t *testing.T) {
 	if output.Len() != 0 {
 		t.Fatalf("expected no partial output after failure, got: %s", output.String())
 	}
-	if !strings.Contains(err.Error(), path) {
+	if !strings.Contains(err.Error(), strconv.Quote(path)) {
 		t.Fatalf("expected error to contain input path, got: %v", err)
 	}
 }

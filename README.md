@@ -44,6 +44,8 @@ In progress:
 
 The `inspect` command reads Parquet footer metadata and reports row counts, column counts, row groups, compressed and uncompressed column-chunk sizes, compression ratio, codecs, and schema. The `diagnose` workflow remains under development.
 
+Inspection and diagnosis reject negative or overflowing row counts, column-chunk sizes, and null counts. The row-group counts must add up to the footer row count.
+
 ## Requirements
 
 - Go version specified in [`go.mod`](go.mod)

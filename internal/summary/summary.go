@@ -1,5 +1,22 @@
 package summary
 
+import (
+	"fmt"
+	"math"
+)
+
+// AddMeasurement accumulates nonnegative metadata without wrapping int64.
+func AddMeasurement(total *int64, value int64, field string) error {
+	if value < 0 {
+		return fmt.Errorf("negative %s: %d", field, value)
+	}
+	if *total > math.MaxInt64-value {
+		return fmt.Errorf("%s overflow", field)
+	}
+	*total += value
+	return nil
+}
+
 // ColumnSummary contains derived measurements for a dataset column.
 type ColumnSummary struct {
 	Name              string
@@ -33,14 +50,21 @@ func NewSummary(
 	numRows int64,
 	numRowGroups int,
 	columns []ColumnSummary,
-) Summary {
+) (Summary, error) {
+	if numRows < 0 || numRowGroups < 0 {
+		return Summary{}, fmt.Errorf("negative row or row group count")
+	}
 	var compressed, uncompressed int64
 	codecSet := make(map[string]struct{})
 	codecs := make([]string, 0)
 
 	for _, c := range columns {
-		compressed += c.CompressedSize
-		uncompressed += c.UncompressedSize
+		if err := AddMeasurement(&compressed, c.CompressedSize, "compressed size"); err != nil {
+			return Summary{}, err
+		}
+		if err := AddMeasurement(&uncompressed, c.UncompressedSize, "uncompressed size"); err != nil {
+			return Summary{}, err
+		}
 
 		columnCodecs := c.CompressionCodecs
 
@@ -76,5 +100,5 @@ func NewSummary(
 		CompressionRatio:  ratio,
 		CompressionCodecs: codecs,
 		Columns:           columns,
-	}
+	}, nil
 }

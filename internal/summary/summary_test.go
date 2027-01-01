@@ -1,6 +1,9 @@
 package summary
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 func TestNewSummary(t *testing.T) {
 	cols := []ColumnSummary{
@@ -20,7 +23,10 @@ func TestNewSummary(t *testing.T) {
 		},
 	}
 
-	s := NewSummary("parquet", 1000, 4, cols)
+	s, err := NewSummary("parquet", 1000, 4, cols)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if s.NumRows != 1000 {
 		t.Fatal("unexpected row count")
@@ -57,7 +63,10 @@ func TestNewSummaryCollectsMultipleCompressionCodecs(t *testing.T) {
 		},
 	}
 
-	s := NewSummary("parquet", 100, 2, cols)
+	s, err := NewSummary("parquet", 100, 2, cols)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	want := []string{"SNAPPY", "ZSTD", "GZIP"}
 
@@ -77,6 +86,17 @@ func TestNewSummaryCollectsMultipleCompressionCodecs(t *testing.T) {
 				s.CompressionCodecs[i],
 				codec,
 			)
+		}
+	}
+}
+
+func TestSummaryOverflowAcrossColumns(t *testing.T) {
+	for _, cols := range [][]ColumnSummary{
+		{{CompressedSize: math.MaxInt64}, {CompressedSize: 1}},
+		{{UncompressedSize: math.MaxInt64}, {UncompressedSize: 1}},
+	} {
+		if _, err := NewSummary("parquet", 1, 1, cols); err == nil {
+			t.Fatal("expected size overflow across columns")
 		}
 	}
 }

@@ -122,68 +122,63 @@ func columnNames(paths [][]string) []string {
 	return names
 }
 
-// collectColumnChunkMetadata aggregates metadata from the column chunks
-// present in each row group. Missing chunks are left uncounted.
 type columnChunkResult struct {
-	compressedSize         int64
-	uncompressedSize       int64
-	codecs                 map[string]struct{}
-	columnCodecSets        []map[string]struct{}
-	rowGroupsWithColumn    []int
-	rowGroupsWithNullStats []int
+	columnCodecSets                             []map[string]struct{}
+	rowGroupsWithColumn, rowGroupsWithNullStats []int
+	rowCounts                                   []int64
+	rows                                        int64
 }
 
-func collectColumnChunkMetadata(
-	rowGroups []format.RowGroup,
-	columnIndexes map[string]int,
-	columnSummaries []summary.ColumnSummary,
-) columnChunkResult {
+// Collect by leaf index so nested and literal dotted paths remain distinct.
+func collectColumnChunkMetadata(groups []format.RowGroup, schema *parquetgo.Schema, columns []summary.ColumnSummary) (columnChunkResult, error) {
 	result := columnChunkResult{
-		codecs:                 make(map[string]struct{}),
-		columnCodecSets:        make([]map[string]struct{}, len(columnSummaries)),
-		rowGroupsWithColumn:    make([]int, len(columnSummaries)),
-		rowGroupsWithNullStats: make([]int, len(columnSummaries)),
+		columnCodecSets:        make([]map[string]struct{}, len(columns)),
+		rowGroupsWithColumn:    make([]int, len(columns)),
+		rowGroupsWithNullStats: make([]int, len(columns)),
+		rowCounts:              make([]int64, 0, len(groups)),
 	}
-
-	for _, rowGroup := range rowGroups {
-		for _, column := range rowGroup.Columns {
-			columnMetadata := column.MetaData
-			name := strings.Join(columnMetadata.PathInSchema, ".")
-			codec := columnMetadata.Codec.String()
-
-			result.compressedSize += columnMetadata.TotalCompressedSize
-			result.uncompressedSize += columnMetadata.TotalUncompressedSize
-
-			if codec != "" {
-				result.codecs[codec] = struct{}{}
-			}
-
-			index, ok := columnIndexes[name]
+	for i, group := range groups {
+		if err := summary.AddMeasurement(&result.rows, group.NumRows, "row count"); err != nil {
+			return columnChunkResult{}, fmt.Errorf("row group %d: %w", i, err)
+		}
+		result.rowCounts = append(result.rowCounts, group.NumRows)
+		for _, chunk := range group.Columns {
+			m := chunk.MetaData
+			leaf, ok := schema.Lookup(m.PathInSchema...)
 			if !ok {
-				continue
+				return columnChunkResult{}, fmt.Errorf("unknown parquet column path %q", m.PathInSchema)
 			}
-
-			if codec != "" {
-				if result.columnCodecSets[index] == nil {
-					result.columnCodecSets[index] = make(map[string]struct{})
-				}
-				result.columnCodecSets[index][codec] = struct{}{}
+			index := leaf.ColumnIndex
+			col := &columns[index]
+			if err := addChunk(col, m); err != nil {
+				return columnChunkResult{}, fmt.Errorf("row group %d column %q: %w", i, col.Name, err)
 			}
-
-			columnSummaries[index].CompressedSize += columnMetadata.TotalCompressedSize
-			columnSummaries[index].UncompressedSize += columnMetadata.TotalUncompressedSize
-			columnSummaries[index].Type = columnMetadata.Type.String()
-			columnSummaries[index].CompressionCodec = codec
+			if result.columnCodecSets[index] == nil {
+				result.columnCodecSets[index] = make(map[string]struct{})
+			}
+			result.columnCodecSets[index][col.CompressionCodec] = struct{}{}
 			result.rowGroupsWithColumn[index]++
-
-			if columnMetadata.Statistics.NullCount > 0 {
-				columnSummaries[index].NullCount += columnMetadata.Statistics.NullCount
+			if m.Statistics.NullCount > 0 {
 				result.rowGroupsWithNullStats[index]++
 			}
 		}
 	}
+	return result, nil
+}
 
-	return result
+func addChunk(col *summary.ColumnSummary, m format.ColumnMetaData) error {
+	if err := summary.AddMeasurement(&col.CompressedSize, m.TotalCompressedSize, "compressed size"); err != nil {
+		return err
+	}
+	if err := summary.AddMeasurement(&col.UncompressedSize, m.TotalUncompressedSize, "uncompressed size"); err != nil {
+		return err
+	}
+	if err := summary.AddMeasurement(&col.NullCount, m.Statistics.NullCount, "null count"); err != nil {
+		return err
+	}
+	col.Type = m.Type.String()
+	col.CompressionCodec = compressionCodecName(m.Codec)
+	return nil
 }
 
 // ReadMetadata reads structural metadata from a Parquet file footer.
@@ -222,10 +217,6 @@ func ReadMetadata(path string) (*Metadata, error) {
 	schemaColumns := parquetSchema.Columns()
 	schema := columnNames(schemaColumns)
 	columnSummaries := make([]summary.ColumnSummary, len(schemaColumns))
-	rowGroupsWithColumn := make([]int, len(schemaColumns))
-	columnCodecSets := make([]map[string]struct{}, len(schemaColumns))
-	rowGroupsWithNullStats := make([]int, len(schemaColumns))
-
 	for i, parts := range schemaColumns {
 		leaf, ok := parquetSchema.Lookup(parts...)
 		if !ok || leaf.ColumnIndex != i {
@@ -240,56 +231,21 @@ func ReadMetadata(path string) (*Metadata, error) {
 		}
 	}
 
-	codecSet := make(map[string]struct{})
-	var compressedSize, uncompressedSize int64
-	rowGroupRowCounts := make([]int64, 0, len(footer.RowGroups))
-
-	for _, rowGroup := range footer.RowGroups {
-		rowGroupRowCounts = append(rowGroupRowCounts, rowGroup.NumRows)
-		for _, column := range rowGroup.Columns {
-			columnMetadata := column.MetaData
-			leaf, ok := parquetSchema.Lookup(columnMetadata.PathInSchema...)
-			if !ok {
-				return nil, fmt.Errorf("unknown parquet column path %q", columnMetadata.PathInSchema)
-			}
-			index := leaf.ColumnIndex
-			codec := compressionCodecName(columnMetadata.Codec)
-
-			compressedSize += columnMetadata.TotalCompressedSize
-			uncompressedSize += columnMetadata.TotalUncompressedSize
-
-			if codec != "" {
-				codecSet[codec] = struct{}{}
-			}
-
-			if codec != "" {
-				if columnCodecSets[index] == nil {
-					columnCodecSets[index] = make(map[string]struct{})
-				}
-				columnCodecSets[index][codec] = struct{}{}
-			}
-
-			columnSummaries[index].CompressedSize += columnMetadata.TotalCompressedSize
-			columnSummaries[index].UncompressedSize += columnMetadata.TotalUncompressedSize
-			columnSummaries[index].Type = columnMetadata.Type.String()
-			columnSummaries[index].CompressionCodec = codec
-
-			rowGroupsWithColumn[index]++
-
-			if columnMetadata.Statistics.NullCount > 0 {
-				columnSummaries[index].NullCount += columnMetadata.Statistics.NullCount
-				rowGroupsWithNullStats[index]++
-			}
-		}
+	chunks, err := collectColumnChunkMetadata(footer.RowGroups, parquetSchema, columnSummaries)
+	if err != nil {
+		return nil, fmt.Errorf("invalid parquet metadata in %q: %w", path, err)
+	}
+	if chunks.rows != footer.NumRows {
+		return nil, fmt.Errorf("invalid parquet row count: footer reports %d, row groups total %d", footer.NumRows, chunks.rows)
 	}
 
 	for i := range columnSummaries {
 		columnSummaries[i].NullCountKnown =
-			rowGroupsWithColumn[i] > 0 &&
-				rowGroupsWithColumn[i] == rowGroupsWithNullStats[i]
+			chunks.rowGroupsWithColumn[i] > 0 &&
+				chunks.rowGroupsWithColumn[i] == chunks.rowGroupsWithNullStats[i]
 
-		columnCodecs := make([]string, 0, len(columnCodecSets[i]))
-		for codec := range columnCodecSets[i] {
+		columnCodecs := make([]string, 0, len(chunks.columnCodecSets[i]))
+		for codec := range chunks.columnCodecSets[i] {
 			columnCodecs = append(columnCodecs, codec)
 		}
 		sort.Strings(columnCodecs)
@@ -297,26 +253,17 @@ func ReadMetadata(path string) (*Metadata, error) {
 		columnSummaries[i].CompressionCodecs = columnCodecs
 	}
 
-	codecs := make([]string, 0, len(codecSet))
-	for codec := range codecSet {
-		codecs = append(codecs, codec)
-	}
-	sort.Strings(codecs)
-
 	// Keep the shared summary model as the source of derived measurements.
-	datasetSummary := summary.NewSummary(
+	datasetSummary, err := summary.NewSummary(
 		"parquet",
 		footer.NumRows,
 		len(footer.RowGroups),
 		columnSummaries,
 	)
-
-	// Footer column-chunk totals also cover files with multiple row groups.
-	// Use these totals directly so each chunk is counted exactly once.
-	ratio := 0.0
-	if compressedSize > 0 {
-		ratio = float64(uncompressedSize) / float64(compressedSize)
+	if err != nil {
+		return nil, fmt.Errorf("invalid parquet metadata in %q: %w", path, err)
 	}
+	sort.Strings(datasetSummary.CompressionCodecs)
 
 	detailedSchema := buildDetailedSchema(parquetSchema.Fields())
 
@@ -324,12 +271,12 @@ func ReadMetadata(path string) (*Metadata, error) {
 		NumRows:           datasetSummary.NumRows,
 		NumColumns:        len(schemaColumns),
 		NumRowGroups:      datasetSummary.NumRowGroups,
-		RowGroupRowCounts: rowGroupRowCounts,
-		CompressedSize:    compressedSize,
-		UncompressedSize:  uncompressedSize,
-		CompressionRatio:  ratio,
+		RowGroupRowCounts: chunks.rowCounts,
+		CompressedSize:    datasetSummary.CompressedSize,
+		UncompressedSize:  datasetSummary.UncompressedSize,
+		CompressionRatio:  datasetSummary.CompressionRatio,
 		Schema:            schema,
-		CompressionCodecs: codecs,
+		CompressionCodecs: datasetSummary.CompressionCodecs,
 		Columns:           columnSummaries,
 		DetailedSchema:    detailedSchema,
 	}, nil
